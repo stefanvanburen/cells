@@ -4,8 +4,8 @@ buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-202607092007
 buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260709200747-435963d16310.1/go.mod h1:TCt1lluMFnctISJXvkIQ4x3ABrPuUKCWKyjKdkJNBpw=
 cel.dev/cel-go v0.33.4 h1:9hd5BRPQZwj81qOddEXh0WhE1N3shkG3ad89pSqk+iU=
 cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
-cel.dev/cel-go/ext/security v0.33.1 h1:NFdotZGPyf1rCvSozrJxzHfHdZEMHiI7N9qlTW3p1/E=
-cel.dev/cel-go/ext/security v0.33.1/go.mod h1:JxpAM6zJOqQQsG8FdcRybBhOl3yrfwLOVrRDlPhZlY8=
+cel.dev/cel-go/ext/security v0.33.3 h1:CN653ZsUrFE0O3A1Kd3MEKL+1ezlr1gyLcoemHfilWE=
+cel.dev/cel-go/ext/security v0.33.3/go.mod h1:JxpAM6zJOqQQsG8FdcRybBhOl3yrfwLOVrRDlPhZlY8=
 cel.dev/expr v0.25.1 h1:1KrZg61W6TWSxuNZ37Xy49ps13NUovb66QLprthtwi4=
 cel.dev/expr v0.25.1/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
 github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
