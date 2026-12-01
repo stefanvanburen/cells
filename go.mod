@@ -3,7 +3,7 @@ module go.vanburen.xyz/cells
 go 1.27.0
 
 require (
-	cel.dev/cel-go v0.33.1
+	cel.dev/cel-go v0.33.4
 	cel.dev/cel-go/ext/security v0.33.1
 	github.com/antlr4-go/antlr/v4 v4.13.1
 	github.com/bufbuild/protocompile v0.14.2-0.20260917202354-386f9fcfc7b9
@@ -22,6 +22,7 @@ require (
 	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260623181947-01eb4420fa68 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
+	github.com/petermattis/goid v0.0.0-20260716134002-a9b348f0a2b9 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/stefanvanburen/colorcmp v0.3.0 // indirect
 	golang.org/x/exp v0.0.0-20260709172345-9ea1abe57597 // indirect
