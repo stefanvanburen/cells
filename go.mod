@@ -1,19 +1,19 @@
 module go.vanburen.xyz/cells
 
-go 1.27.0
+go 1.27.5
 
 require (
 	cel.dev/cel-go v0.33.4
 	cel.dev/cel-go/ext/security v0.33.3
 	github.com/antlr4-go/antlr/v4 v4.13.1
-	github.com/bufbuild/protocompile v0.14.2-0.20260917202354-386f9fcfc7b9
+	github.com/bufbuild/protocompile v0.14.2-0.20261210224250-98de084f00f5
 	github.com/pressly/cli v0.8.0
 	go.lsp.dev/jsonrpc2 v1.0.1
 	go.lsp.dev/protocol v1.0.1
 	go.lsp.dev/uri v1.0.1
 	go.vanburen.xyz/ok v0.8.0
 	go.yaml.in/yaml/v3 v3.0.6
-	google.golang.org/protobuf v1.36.12
+	google.golang.org/protobuf v1.37.0-rc.1
 	znkr.io/diff v1.1.4
 )
 
