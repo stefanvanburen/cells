@@ -98,7 +98,7 @@ func (f *file) ast(celEnv *cel.Env) *celast.AST {
 // false if the position does not fall inside the content.
 func (f *file) offsetAt(pos protocol.Position) (int, bool) {
 	offset := lineColToByteOffset(f.content, pos.Line, pos.Character)
-	if offset < 0 || offset >= len(f.content) {
+	if offset >= len(f.content) {
 		return -1, false
 	}
 	return offset, true

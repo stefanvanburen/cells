@@ -7,6 +7,8 @@ import (
 
 	celast "cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/operators"
+	"github.com/bufbuild/protocompile/experimental/source"
+	"github.com/bufbuild/protocompile/experimental/source/length"
 )
 
 // isCELKeyword returns true if the identifier is a CEL reserved keyword.
@@ -136,30 +138,9 @@ func runeLineColToByteOffset(text string, line, runeCol int) int {
 }
 
 // lineColToByteOffset converts an LSP position (0-indexed line, UTF-16 col)
-// to a byte offset, or -1 if the line is past the end of text. A column past
-// the end of the line resolves to the end of the line, before its line
-// break, and a column inside a character resolves to the start of that
-// character.
+// to a byte offset. A line past the end of text resolves to the end of text,
+// a column past the end of the line to the end of the line before its line
+// break, and a column inside a character to the start of that character.
 func lineColToByteOffset(text string, line, utf16Col uint32) int {
-	currentLine := uint32(0)
-	i := 0
-	for i < len(text) && currentLine < line {
-		if text[i] == '\n' {
-			currentLine++
-		}
-		i++
-	}
-	if currentLine != line {
-		return -1
-	}
-	col := uint32(0)
-	for i < len(text) && text[i] != '\n' && !strings.HasPrefix(text[i:], "\r\n") {
-		r, size := utf8.DecodeRuneInString(text[i:])
-		col += uint32(utf16.RuneLen(r))
-		if col > utf16Col {
-			break
-		}
-		i += size
-	}
-	return i
+	return source.NewFile("", text).InverseLocation(int(line)+1, int(utf16Col)+1, length.UTF16).Offset
 }

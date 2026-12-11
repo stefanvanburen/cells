@@ -241,9 +241,6 @@ func applyTextEdits(content string, edits []protocol.TextEdit) string {
 	for _, e := range edits {
 		start := lineColToByteOffset(content, e.Range.Start.Line, e.Range.Start.Character)
 		end := lineColToByteOffset(content, e.Range.End.Line, e.Range.End.Character)
-		if start < 0 || end < 0 {
-			continue
-		}
 		byteEdits = append(byteEdits, byteEdit{start, end, e.NewText})
 	}
 

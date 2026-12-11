@@ -34,7 +34,7 @@ func computeSelectionRanges(f *file, celEnv *cel.Env, positions []protocol.Posit
 	for i, pos := range positions {
 		ranges[i] = protocol.SelectionRange{Range: protocol.Range{Start: pos, End: pos}}
 		offset := lineColToByteOffset(f.content, pos.Line, pos.Character)
-		if root == nil || offset < 0 || !root.contains(offset) {
+		if root == nil || !root.contains(offset) {
 			continue
 		}
 		var innermost *protocol.SelectionRange

@@ -44,7 +44,7 @@ func computeHover(f *file, docEnv *environment, pos protocol.Position) (*protoco
 
 	// Convert the LSP position (line, UTF-16 col) to a byte offset.
 	targetOffset := lineColToByteOffset(f.content, pos.Line, pos.Character)
-	if targetOffset < 0 || targetOffset >= len(f.content) {
+	if targetOffset >= len(f.content) {
 		return nil, nil
 	}
 

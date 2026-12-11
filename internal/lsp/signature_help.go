@@ -26,10 +26,6 @@ func computeSignatureHelp(f *file, celEnv *cel.Env, pos protocol.Position) (*pro
 	// The cursor may sit at the very end of the content, after a call's
 	// opening parenthesis or a comma.
 	offset := lineColToByteOffset(f.content, pos.Line, pos.Character)
-	if offset < 0 || offset > len(f.content) {
-		return nil, nil
-	}
-
 	call, ok := enclosingCall(f.content, offset)
 	if !ok {
 		return nil, nil

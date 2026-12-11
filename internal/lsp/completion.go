@@ -33,7 +33,6 @@ func (s *server) Completion(ctx context.Context, params *protocol.CompletionPara
 	var offset int
 	if f != nil {
 		offset = lineColToByteOffset(f.content, params.Position.Line, params.Position.Character)
-		offset = max(0, min(offset, len(f.content)))
 		var completable bool
 		tokens, completable = tokensBefore(f.content, offset)
 		if !completable {
