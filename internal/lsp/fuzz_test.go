@@ -10,8 +10,9 @@ import (
 )
 
 // FuzzAPI runs each command on arbitrary source, at an arbitrary position. None
-// of them panics, and formatting formatted source leaves it as it is. The seed
-// corpus is every .cel file under testdata.
+// of them panics, formatting never fails for want of a layout that keeps the
+// tokens, and formatting formatted source leaves it as it is. The seed corpus
+// is every .cel file under testdata.
 func FuzzAPI(f *testing.F) {
 	paths, err := filepath.Glob("testdata/*/*.cel")
 	ok.MustNoError(f, err)
@@ -23,7 +24,9 @@ func FuzzAPI(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, content string, line, col uint8) {
 		opts := lsp.Options{}
-		if formatted, err := lsp.Format(content, opts); err == nil {
+		if formatted, err := lsp.Format(content, opts); err != nil {
+			ok.NotContains(t, err.Error(), "would change the tokens")
+		} else {
 			again, err := lsp.Format(formatted, opts)
 			ok.NoError(t, err)
 			ok.Equal(t, again, formatted)
