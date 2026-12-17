@@ -11,20 +11,21 @@ $ go install go.vanburen.xyz/cells/cmd/cells@latest
 
 ## Features
 
-* Semantic highlighting
-* Diagnostics (including expressions that take no input and always fail, such as `1 / 0`, and hints for unused macro variables)
-* Quick fixes (the spellings CEL suggests for undeclared names, and enabling the extension that declares them)
-* Formatting (keeps comments and literals as written, breaking lines at 100 columns)
-* Hover (including function return types, the values of subexpressions that take no input, declared variable types, and message field types and comments)
-* References
-* Go to definition (including messages and fields from descriptor sets, rendered as `.proto` source, for clients that support `workspace/textDocumentContent`)
-* Completion (including declared variables, the variables macros bind, and message fields)
-* Signature help
-* Variable renaming
-* Linked editing (the variables macros bind, edited everywhere at once)
-* Inlay hints (expression evaluation and loop variable types)
-* Selection ranges (expand and shrink selection by expression)
-* Folding ranges (brackets spanning lines, comment blocks and multi-line strings)
+* [Semantic highlighting](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_semanticTokens)
+* [Diagnostics](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_publishDiagnostics) (including expressions that take no input and always fail, such as `1 / 0`, and hints for unused macro variables)
+* [Quick fixes](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_codeAction) (the spellings CEL suggests for undeclared names, and enabling the extension that declares them)
+* [Formatting](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_formatting) (keeps comments and literals as written, breaking lines at 100 columns), of a whole file or [selected ranges](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_rangeFormatting)
+* [Hover](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_hover) (including function return types, the values of subexpressions that take no input, declared variable types, and message field types and comments)
+* [References](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_references)
+* [Document highlight](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_documentHighlight) (every occurrence of the name under the cursor)
+* [Go to definition](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_definition) (including messages and fields from descriptor sets, rendered as `.proto` source, for clients that support [`workspace/textDocumentContent`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#workspace_textDocumentContent))
+* [Completion](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_completion) (including declared variables, the variables macros bind, and message fields)
+* [Signature help](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_signatureHelp)
+* [Variable renaming](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_rename)
+* [Linked editing](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_linkedEditingRange) (the variables macros bind, edited everywhere at once)
+* [Inlay hints](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_inlayHint) (expression evaluation and loop variable types)
+* [Selection ranges](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_selectionRange) (expand and shrink selection by expression)
+* [Folding ranges](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_foldingRange) (brackets spanning lines, comment blocks and multi-line strings)
 
 ## CLI
 
@@ -305,7 +306,7 @@ Run `cells --help` for the full list of supported names.
 ## Diagnostics
 
 `cells` publishes diagnostics as a file is opened and edited. Clients that
-implement the LSP pull model can ask for them instead; set `pullDiagnostics` in
+implement the LSP [pull model](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_pullDiagnostics) can ask for them instead; set `pullDiagnostics` in
 your editor's `initializationOptions`:
 
 ```json
