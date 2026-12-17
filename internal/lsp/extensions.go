@@ -112,9 +112,9 @@ func resolveExtensions(names []string) ([]cel.EnvOption, error) {
 	return opts, nil
 }
 
-// extensionsByName maps each function, macro, and function namespace an
-// extension declares, and the base environment does not, to the extensions
-// that declare it. An extension that installs another (as regex installs
+// extensionsByName maps each function, macro, macro key, and function
+// namespace an extension declares, and the base environment does not, to the
+// extensions that declare it. An extension that installs another (as regex installs
 // optional) is left out for the names it gets that way.
 var extensionsByName = sync.OnceValue(func() map[string][]string {
 	base, err := cel.NewEnv()
@@ -152,8 +152,10 @@ var extensionsByName = sync.OnceValue(func() map[string][]string {
 })
 
 // envNames returns the names of e's functions and macros, along with every
-// namespace prefix of a qualified function name ("math" for "math.greatest").
-// Internal functions, whose final segment starts with "@", are left out.
+// namespace prefix of a qualified function name ("math" for "math.greatest")
+// and each macro's key ("all:3:true"), which tells apart the macros that share
+// a name. Internal functions, whose final segment starts with "@", are left
+// out.
 func envNames(e *cel.Env) map[string]bool {
 	names := make(map[string]bool)
 	for name := range e.Functions() {
@@ -169,6 +171,7 @@ func envNames(e *cel.Env) map[string]bool {
 	}
 	for _, m := range e.Macros() {
 		names[m.Function()] = true
+		names[m.MacroKey()] = true
 	}
 	return names
 }

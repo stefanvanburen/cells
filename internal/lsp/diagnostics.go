@@ -217,14 +217,20 @@ func undeclaredDiagnostic(content string, e *common.Error, tokens *sourceTokens)
 	}
 	name := m[2]
 	i := tokens.anchor(e.ExprID)
-	call := i >= 0 && tokens.kind(i) == gen.CELLexerLPAREN
-	if call {
-		i = tokens.step(i, -1)
+	lparen := -1
+	if i >= 0 && tokens.kind(i) == gen.CELLexerLPAREN {
+		lparen, i = i, tokens.step(i, -1)
 	}
 	if i < 0 || !tokens.isName(i) || tokens.text(i) != name {
 		return protocol.Diagnostic{}, false
 	}
-	fixes := undeclaredFixes(m, call)
+	var fixes diagnosticData
+	if lparen >= 0 {
+		fixes.Extensions = extensionsByName()[tokens.macroKey(i, lparen)]
+	}
+	if len(fixes.Extensions) == 0 {
+		fixes = undeclaredFixes(m, lparen >= 0)
+	}
 	d := protocol.Diagnostic{
 		Range:   lspRange(content, tokens.tokens[i].start, tokens.tokens[i].end),
 		Source:  protocol.NewOptional(serverName),
@@ -332,7 +338,7 @@ func extensionSuggestion(name string) (string, bool) {
 	}
 	best, bestDist := "", maxDist+1
 	for candidate := range extensionsByName() {
-		if strings.Contains(candidate, ".") != strings.Contains(name, ".") {
+		if strings.Contains(candidate, ":") || strings.Contains(candidate, ".") != strings.Contains(name, ".") {
 			continue
 		}
 		dist := env.EditDistance(name, candidate)

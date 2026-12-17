@@ -1,6 +1,8 @@
 package lsp
 
 import (
+	"fmt"
+
 	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/parser/gen"
 	"github.com/antlr4-go/antlr/v4"
@@ -114,6 +116,30 @@ func (c *sourceTokens) isName(i int) bool {
 
 // brackets maps the index of each bracket, brace and parenthesis to the index
 // of its partner, for those that have one.
+// macroKey returns the key cel-go gives a macro called as the name at token
+// name with the arguments the parenthesis at token lparen opens, such as
+// "all:3:true" for a receiver-style call with three arguments.
+func (c *sourceTokens) macroKey(name, lparen int) string {
+	partners := c.brackets()
+	end, ok := partners[lparen]
+	if !ok {
+		return ""
+	}
+	args := 0
+	if c.step(lparen, 1) != end {
+		args = 1
+		for i := lparen + 1; i < end; i++ {
+			if j, ok := partners[i]; ok && j > i {
+				i = j
+			} else if c.kind(i) == gen.CELLexerCOMMA {
+				args++
+			}
+		}
+	}
+	receiver := c.kind(c.step(name, -1)) == gen.CELLexerDOT
+	return fmt.Sprintf("%s:%d:%t", c.text(name), args, receiver)
+}
+
 func (c *sourceTokens) brackets() map[int]int {
 	partners := make(map[int]int)
 	var open []int

@@ -151,6 +151,7 @@ func TestDiagnosticsTypeCheckErrors(t *testing.T) {
 		{"optional function", "needs_optional.cel", "undeclared reference to 'optional.of' (enable the `optional` extension)", "cel.OptionalTypes()", 1},
 		{"optional macro", "needs_optional_macro.cel", "undeclared reference to 'optMap' (enable the `optional` extension)", "cel.OptionalTypes()", 0},
 		{"bindings macro", "needs_bindings.cel", "undeclared reference to 'bind' (enable the `bindings` extension)", "`comprehensions`", 0},
+		{"two-variable macro", "needs_comprehensions_macro.cel", "undeclared reference to 'all' (enable the `comprehensions` extension)", "", 0},
 
 		// Arithmetic type mismatches (cleaned operator names)
 		{"int + string", "int_plus_string.cel", "found no matching overload for '+' applied to '(int, string)'", "'_+_'", 1},
