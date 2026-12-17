@@ -149,6 +149,9 @@ func TestConfigExtensions(t *testing.T) {
 		// cel-go resolves this one itself; optFlatMap is in its newest
 		// version but not its first.
 		{"optional", `optional.of(1).optFlatMap(v, optional.of(v)).hasValue()`},
+		// cel-go's names for an extension get its newest version too;
+		// reverse() is not in the first version of strings.
+		{"cel.lib.ext.strings", `"abc".reverse() == "cba"`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

@@ -299,7 +299,8 @@ extensions:
 ```
 
 `--ext` adds to whatever the configuration already asks for. Names given
-without a version get the newest one.
+without a version get the newest one. cel-go's names for an extension, such as
+`two-var-comprehensions` or `cel.lib.ext.strings`, work anywhere these do.
 
 Run `cells --help` for the full list of supported names.
 

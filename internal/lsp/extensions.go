@@ -43,6 +43,35 @@ var extensionFactories = map[string]func() cel.EnvOption{
 	"strings": func() cel.EnvOption { return ext.Strings() },
 }
 
+// extensionAliases maps the other names cel-go gives an extension to the name
+// cells uses: the alias cel-go's configuration loader accepts where it differs,
+// and each library's LibraryName, which is what [cel.Env.ToConfig] writes.
+var extensionAliases = map[string]string{
+	"two-var-comprehensions":    "comprehensions",
+	"cel.lib.ext.cel.bindings":  "bindings",
+	"cel.lib.ext.comprev2":      "comprehensions",
+	"cel.lib.ext.encoders":      "encoders",
+	"cel.lib.ext.lists":         "lists",
+	"cel.lib.ext.math":          "math",
+	"cel.lib.ext.network":       "network",
+	"cel.lib.ext.protos":        "protos",
+	"cel.lib.ext.regex":         "regex",
+	"cel.lib.ext.security.hmac": "hmac",
+	"cel.lib.ext.security.jwt":  "jwt",
+	"cel.lib.ext.sets":          "sets",
+	"cel.lib.ext.strings":       "strings",
+	"cel.lib.optional":          "optional",
+}
+
+// extensionName returns the name cells uses for the extension cel-go calls
+// name, or name itself when it is not one of cel-go's.
+func extensionName(name string) string {
+	if alias, ok := extensionAliases[name]; ok {
+		return alias
+	}
+	return name
+}
+
 // withOptions applies several environment options as one, for extensions that
 // depend on another library being installed first.
 func withOptions(opts ...cel.EnvOption) cel.EnvOption {
@@ -69,11 +98,12 @@ func sortedExtensionNames() []string {
 }
 
 // resolveExtensions converts extension names (e.g. "strings", "math") into
-// cel-go environment options, in the order given.
+// cel-go environment options, in the order given. It accepts cel-go's names
+// for them as well.
 func resolveExtensions(names []string) ([]cel.EnvOption, error) {
 	opts := make([]cel.EnvOption, 0, len(names))
 	for _, name := range names {
-		factory, ok := extensionFactories[name]
+		factory, ok := extensionFactories[extensionName(name)]
 		if !ok {
 			return nil, unknownExtensionError(name)
 		}

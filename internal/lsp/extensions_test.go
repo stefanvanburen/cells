@@ -104,26 +104,28 @@ func TestInitializeUnknownExtensionFails(t *testing.T) {
 
 // TestExtensionFactories exercises every name in extensionFactories through
 // the public Check API: an expression that only that extension declares must
-// type-check with it enabled and fail without it.
+// type-check with it enabled, under its own name and each of cel-go's, and
+// fail without it.
 func TestExtensionFactories(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		ext  string
-		expr string
+		ext     string
+		expr    string
+		aliases []string
 	}{
-		{"bindings", `cel.bind(x, 1, x + 1)`},
-		{"comprehensions", `[1, 2].transformList(i, v, v * 2)`},
-		{"encoders", `json.parse("1").orValue(0)`},
-		{"hmac", `hmac.compute(b"msg", b"key", hmac.HS256)`},
-		{"jwt", `jwt.parse("eyJhbGciOiJub25lIn0.eyJpc3MiOiJhIiwic3ViIjoiYiIsImF1ZCI6ImMiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MCwibmJmIjowfQ.")`},
-		{"lists", `[1, 2].distinct()`},
-		{"math", `math.greatest(1, 2, 3)`},
-		{"network", `cidr("10.0.0.0/8").containsIP(ip("10.1.2.3"))`},
-		{"optional", `optional.of(1).value()`},
-		{"regex", `regex.extract("a1", "a(\\d)")`},
-		{"sets", `sets.contains([1, 2], [1])`},
-		{"strings", `"abc".reverse()`},
+		{"bindings", `cel.bind(x, 1, x + 1)`, []string{"cel.lib.ext.cel.bindings"}},
+		{"comprehensions", `[1, 2].transformList(i, v, v * 2)`, []string{"two-var-comprehensions", "cel.lib.ext.comprev2"}},
+		{"encoders", `json.parse("1").orValue(0)`, []string{"cel.lib.ext.encoders"}},
+		{"hmac", `hmac.compute(b"msg", b"key", hmac.HS256)`, []string{"cel.lib.ext.security.hmac"}},
+		{"jwt", `jwt.parse("eyJhbGciOiJub25lIn0.eyJpc3MiOiJhIiwic3ViIjoiYiIsImF1ZCI6ImMiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MCwibmJmIjowfQ.")`, []string{"cel.lib.ext.security.jwt"}},
+		{"lists", `[1, 2].distinct()`, []string{"cel.lib.ext.lists"}},
+		{"math", `math.greatest(1, 2, 3)`, []string{"cel.lib.ext.math"}},
+		{"network", `cidr("10.0.0.0/8").containsIP(ip("10.1.2.3"))`, []string{"cel.lib.ext.network"}},
+		{"optional", `optional.of(1).value()`, []string{"cel.lib.optional"}},
+		{"regex", `regex.extract("a1", "a(\\d)")`, []string{"cel.lib.ext.regex"}},
+		{"sets", `sets.contains([1, 2], [1])`, []string{"cel.lib.ext.sets"}},
+		{"strings", `"abc".reverse()`, []string{"cel.lib.ext.strings"}},
 	}
 
 	// Guard against a new extension being registered without a test here.
@@ -139,9 +141,11 @@ func TestExtensionFactories(t *testing.T) {
 		t.Run(tt.ext, func(t *testing.T) {
 			t.Parallel()
 
-			with, err := lsp.Check(tt.expr, lsp.Options{Extensions: []string{tt.ext}})
-			ok.MustNoError(t, err)
-			ok.Equal(t, len(with), 0)
+			for _, name := range append([]string{tt.ext}, tt.aliases...) {
+				with, err := lsp.Check(tt.expr, lsp.Options{Extensions: []string{name}})
+				ok.MustNoError(t, err)
+				ok.Equal(t, len(with), 0, ok.Sprintf("enabled as %q", name))
+			}
 
 			without, err := lsp.Check(tt.expr, lsp.Options{})
 			ok.MustNoError(t, err)

@@ -144,7 +144,8 @@ func newCELEnv(opts Options) (*cel.Env, []*descriptorpb.FileDescriptorSet, error
 		}
 		config = loaded
 	}
-	// cells supplies the newest version of an extension named without one.
+	// cells supplies the newest version of an extension named without one,
+	// under its own name or cel-go's.
 	// cel-go reads a missing version as version 0, and resolves optional
 	// itself without asking extensionOptionFactory, so the version is filled
 	// in before cel-go sees the configuration. Extensions named outside the
@@ -154,13 +155,13 @@ func newCELEnv(opts Options) (*cel.Env, []*descriptorpb.FileDescriptorSet, error
 	withExts := *config
 	withExts.Extensions = make([]*env.Extension, 0, len(config.Extensions)+len(opts.Extensions))
 	for _, extension := range config.Extensions {
-		if _, ok := extensionFactories[extension.Name]; ok && extension.Version == "" {
-			extension = &env.Extension{Name: extension.Name, Version: latestExtensionVersion}
+		if name := extensionName(extension.Name); extensionFactories[name] != nil && extension.Version == "" {
+			extension = &env.Extension{Name: name, Version: latestExtensionVersion}
 		}
 		withExts.Extensions = append(withExts.Extensions, extension)
 	}
 	for _, name := range opts.Extensions {
-		withExts.Extensions = append(withExts.Extensions, &env.Extension{Name: name, Version: latestExtensionVersion})
+		withExts.Extensions = append(withExts.Extensions, &env.Extension{Name: extensionName(name), Version: latestExtensionVersion})
 	}
 	config = &withExts
 
