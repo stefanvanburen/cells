@@ -400,8 +400,14 @@ variables:
     type: "int"
 `
 	tests := []struct {
-		name          string
+		name string
+		// before and after are the configuration's content; an empty before
+		// is no configuration at all.
 		before, after string
+		// watched has the client report the edit with
+		// workspace/didChangeWatchedFiles, rather than leaving the server to
+		// notice it at the next request about the document.
+		watched bool
 		// wantMessages are substrings of the messages republished after the
 		// edit, one per diagnostic.
 		wantMessages []string
@@ -417,6 +423,17 @@ variables:
 			after:        "name: [unterminated\n",
 			wantMessages: []string{lsp.ConfigFileName},
 		},
+		{
+			name:    "declares the name, reported by the client",
+			before:  "name: test\n",
+			after:   declaresCount,
+			watched: true,
+		},
+		{
+			name:    "created above the document, reported by the client",
+			after:   declaresCount,
+			watched: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -425,7 +442,9 @@ variables:
 
 			dir := t.TempDir()
 			configPath := filepath.Join(dir, lsp.ConfigFileName)
-			ok.MustNoError(t, os.WriteFile(configPath, []byte(tt.before), 0o600))
+			if tt.before != "" {
+				ok.MustNoError(t, os.WriteFile(configPath, []byte(tt.before), 0o600))
+			}
 			celURI := uri.File(filepath.Join(dir, "a.cel"))
 
 			dc := newDiagnosticCollector()
@@ -442,14 +461,24 @@ variables:
 
 			ok.MustNoError(t, os.WriteFile(configPath, []byte(tt.after), 0o600))
 
-			// Any request that resolves the document's environment notices the
-			// edit. This one is the request an editor makes without being
-			// asked, as soon as the file is on screen again.
-			var tokens protocol.SemanticTokens
-			_, err := conn.Call(ctx, "textDocument/semanticTokens/full", protocol.SemanticTokensParams{
-				TextDocument: protocol.TextDocumentIdentifier{URI: celURI},
-			}, &tokens)
-			ok.MustNoError(t, err)
+			if tt.watched {
+				changeType := protocol.FileChangeTypeChanged
+				if tt.before == "" {
+					changeType = protocol.FileChangeTypeCreated
+				}
+				ok.MustNoError(t, conn.Notify(ctx, "workspace/didChangeWatchedFiles", protocol.DidChangeWatchedFilesParams{
+					Changes: []protocol.FileEvent{{URI: uri.File(configPath), Type: changeType}},
+				}))
+			} else {
+				// Any request that resolves the document's environment notices
+				// the edit. This one is the request an editor makes without
+				// being asked, as soon as the file is on screen again.
+				var tokens protocol.SemanticTokens
+				_, err := conn.Call(ctx, "textDocument/semanticTokens/full", protocol.SemanticTokensParams{
+					TextDocument: protocol.TextDocumentIdentifier{URI: celURI},
+				}, &tokens)
+				ok.MustNoError(t, err)
+			}
 
 			dc.waitForDiagnostics(t, published+1)
 			params := dc.latest()
@@ -597,6 +626,100 @@ variables:
 				t.Errorf("unexpected %s refresh", method)
 			case <-time.After(100 * time.Millisecond):
 			}
+		})
+	}
+}
+
+// registrationRecorder is a client that records each registration it
+// receives.
+type registrationRecorder struct {
+	protocol.UnimplementedClient
+	got chan protocol.Registration
+}
+
+func (r *registrationRecorder) RegisterCapability(_ context.Context, params *protocol.RegistrationParams) error {
+	for _, reg := range params.Registrations {
+		r.got <- reg
+	}
+	return nil
+}
+
+// A client that watches files for the server is asked to watch every
+// configuration in the workspace, and, when it accepts patterns anchored
+// outside the workspace, the configuration and descriptor sets the server was
+// told to use. One that does not watch files is asked for nothing.
+func TestServerRegistersFileWatchers(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "service.yaml")
+	ok.MustNoError(t, os.WriteFile(configPath, []byte("name: test\n"), 0o600))
+	descriptorPath := writeDescriptorSet(t)
+
+	workspaceConfigs := map[string]any{"globPattern": "**/" + lsp.ConfigFileName}
+	anchored := func(path string) map[string]any {
+		return map[string]any{"globPattern": map[string]any{
+			"baseUri": string(uri.File(filepath.Dir(path))),
+			"pattern": filepath.Base(path),
+		}}
+	}
+	tests := []struct {
+		name         string
+		capabilities *protocol.DidChangeWatchedFilesClientCapabilities
+		want         []map[string]any // nil when nothing is registered
+	}{
+		{name: "no watching"},
+		{
+			name:         "workspace patterns",
+			capabilities: &protocol.DidChangeWatchedFilesClientCapabilities{DynamicRegistration: new(true)},
+			want:         []map[string]any{workspaceConfigs},
+		},
+		{
+			name: "relative patterns",
+			capabilities: &protocol.DidChangeWatchedFilesClientCapabilities{
+				DynamicRegistration:    new(true),
+				RelativePatternSupport: new(true),
+			},
+			want: []map[string]any{workspaceConfigs, anchored(descriptorPath), anchored(configPath)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+
+			recorder := &registrationRecorder{got: make(chan protocol.Registration, 1)}
+			conn := newLSPClient(t, recorder, lsp.Options{ConfigPath: configPath, DescriptorSets: []string{descriptorPath}})
+			params := protocol.InitializeParams{
+				Capabilities: protocol.ClientCapabilities{
+					Workspace: &protocol.WorkspaceClientCapabilities{DidChangeWatchedFiles: tt.capabilities},
+				},
+			}
+			var initResult protocol.InitializeResult
+			_, err := conn.Call(ctx, "initialize", params, &initResult)
+			ok.MustNoError(t, err)
+			ok.MustNoError(t, conn.Notify(ctx, "initialized", protocol.InitializedParams{}))
+
+			if tt.want == nil {
+				select {
+				case reg := <-recorder.got:
+					t.Errorf("unexpected registration for %s", reg.Method)
+				case <-time.After(100 * time.Millisecond):
+				}
+				return
+			}
+			var reg protocol.Registration
+			select {
+			case reg = <-recorder.got:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no registration")
+			}
+			ok.Equal(t, reg.Method, "workspace/didChangeWatchedFiles")
+			var options struct {
+				Watchers []map[string]any `json:"watchers"`
+			}
+			ok.MustNoError(t, json.Unmarshal(reg.RegisterOptions, &options))
+			ok.Equal(t, options.Watchers, tt.want)
 		})
 	}
 }

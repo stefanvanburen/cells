@@ -7,6 +7,7 @@ require (
 	cel.dev/cel-go/ext/security v0.33.3
 	github.com/antlr4-go/antlr/v4 v4.13.1
 	github.com/bufbuild/protocompile v0.14.2-0.20261210224250-98de084f00f5
+	github.com/go-json-experiment/json v0.0.0-20260623181947-01eb4420fa68
 	github.com/pressly/cli v0.8.0
 	go.lsp.dev/jsonrpc2 v1.0.1
 	go.lsp.dev/protocol v1.0.1
@@ -20,7 +21,6 @@ require (
 require (
 	cel.dev/expr v0.25.1 // indirect
 	github.com/BurntSushi/toml v1.6.0 // indirect
-	github.com/go-json-experiment/json v0.0.0-20260623181947-01eb4420fa68 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/petermattis/goid v0.0.0-20260716134002-a9b348f0a2b9 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect

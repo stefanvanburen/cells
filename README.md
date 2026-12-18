@@ -173,8 +173,10 @@ configured subdirectories works without any flags. The nearest one wins, and
 `--config` overrides the search entirely.
 
 The language server discovers a configuration per document the same way, and
-picks up edits to it without a restart. A configuration that fails to load is
-reported as a diagnostic on the files that depend on it.
+picks up edits to it without a restart: as soon as it is saved, for a client
+that watches files for the server, and otherwise at the next request about a
+document it covers. A configuration that fails to load is reported as a
+diagnostic on the files that depend on it.
 
 With the environment declared, a genuine mistake is an error rather than a
 warning lost among undeclared references:

@@ -166,6 +166,10 @@ type server struct {
 	// which it says when it initializes.
 	refresh refreshSupport
 
+	// watch is what the client supports of watching files for the server,
+	// which it says when it initializes.
+	watch watchSupport
+
 	initialized atomic.Bool // set by Initialize; read by the lifecycle guard
 	shutdown    atomic.Bool // set by Shutdown; read by Exit to pick its process exit code
 }
@@ -408,6 +412,12 @@ func (s *server) Initialize(_ context.Context, params *protocol.InitializeParams
 				semanticTokens: w.SemanticTokens != nil && w.SemanticTokens.RefreshSupport != nil && *w.SemanticTokens.RefreshSupport,
 				diagnostics:    w.Diagnostics != nil && w.Diagnostics.RefreshSupport != nil && *w.Diagnostics.RefreshSupport,
 			}
+			if c := w.DidChangeWatchedFiles; c != nil {
+				s.watch = watchSupport{
+					dynamic:          c.DynamicRegistration != nil && *c.DynamicRegistration,
+					relativePatterns: c.RelativePatternSupport != nil && *c.RelativePatternSupport,
+				}
+			}
 		}
 	}
 	s.initialized.Store(true)
@@ -498,7 +508,8 @@ func (s *server) applyInitializationOptions(raw json.RawMessage) error {
 	return s.setEnv(opts)
 }
 
-func (s *server) Initialized(context.Context, *protocol.InitializedParams) error {
+func (s *server) Initialized(ctx context.Context, _ *protocol.InitializedParams) error {
+	s.registerWatchers(ctx)
 	return nil
 }
 
