@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/go-json-experiment/json"
+	"encoding/json/v2"
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
