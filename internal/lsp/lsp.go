@@ -6,7 +6,8 @@ package lsp
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"maps"
@@ -483,7 +484,7 @@ func (s *server) diagnosticProvider() protocol.DiagnosticProvider {
 // applyInitializationOptions replaces the server's environment with the one
 // the client asked for. Each key the client sends overrides the corresponding
 // value the server was started with; keys it omits are left alone.
-func (s *server) applyInitializationOptions(raw json.RawMessage) error {
+func (s *server) applyInitializationOptions(raw jsontext.Value) error {
 	var clientOpts clientInitializationOptions
 	if err := json.Unmarshal(raw, &clientOpts); err != nil {
 		return err

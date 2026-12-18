@@ -1,7 +1,8 @@
 package lsp_test
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"flag"
 	"fmt"
 	"os"
@@ -60,7 +61,7 @@ func semanticTokensLegend(t *testing.T) protocol.SemanticTokensLegend {
 			} `json:"semanticTokensProvider"`
 		} `json:"capabilities"`
 	}
-	var raw json.RawMessage
+	var raw jsontext.Value
 	_, err := conn.Call(t.Context(), "initialize", protocol.InitializeParams{}, &raw)
 	ok.MustNoError(t, err)
 	ok.MustNoError(t, json.Unmarshal(raw, &result))
