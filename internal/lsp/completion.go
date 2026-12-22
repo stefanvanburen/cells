@@ -351,26 +351,29 @@ func wholeSources(src string, tokens []celToken, alternative string) []string {
 // It returns nil if the type cannot be determined.
 //
 // What is type-checked is the source before the dot made whole by
-// [wholeSources]. The parser records each expression at one token of its own,
-// so the receiver is the outermost expression recorded at its anchor. It
-// records nothing at the parenthesis of a grouping, so a receiver in
-// parentheses is type-checked on its own instead.
+// [wholeSources], with a placeholder member selected from dyn(receiver). The
+// result is dynamic, so it fits wherever the member being typed might, such as
+// a string field or a macro's predicate, whether or not the receiver would.
 func receiverType(content string, tokens []celToken, celEnv *cel.Env) *types.Type {
 	if len(tokens) == 0 {
 		return nil
 	}
 	content, tokens = completionRegion(content[:tokens[len(tokens)-1].end], tokens)
-	// A member binds tighter than anything around its receiver, so with no
-	// bracket open the receiver's own chain is all there is to check.
-	if first := chainStart(tokens, len(tokens)); first > 0 && len(openBrackets(tokens)) == 0 {
-		content, tokens = rebase(content, tokens, first)
-	}
-	anchor, ok := receiverAnchor(tokens)
-	if !ok {
+	first := chainStart(tokens, len(tokens))
+	if first == len(tokens) {
 		return nil
 	}
-	end := tokens[len(tokens)-1].end
-	for _, whole := range wholeSources(content[:end], tokens, "dyn(0)") {
+	// A member binds tighter than anything around its receiver, so with no
+	// bracket open the receiver's own chain is all there is to check.
+	if len(openBrackets(tokens)) == 0 {
+		content, tokens = rebase(content, tokens, first)
+		first = 0
+	}
+	start := tokens[first]
+	src := content[:start.start] + "dyn(" + content[start.start:] + ")." + completionPlaceholder
+	// The dyn call is recorded at its parenthesis.
+	wrapper := start.runeStart + int32(len("dyn"))
+	for _, whole := range wholeSources(src, tokens, "dyn(0)") {
 		checked, iss := celEnv.Compile(whole)
 		if iss.Err() != nil {
 			continue
@@ -378,45 +381,19 @@ func receiverType(content string, tokens []celToken, celEnv *cel.Env) *types.Typ
 		nativeAST := checked.NativeRep()
 		var receiver ast.Expr
 		ast.PreOrderVisit(nativeAST.Expr(), ast.NewExprVisitor(func(e ast.Expr) {
-			if r, ok := nativeAST.SourceInfo().GetOffsetRange(e.ID()); ok && receiver == nil && r.Start == anchor.runeStart {
-				receiver = e
+			if e.Kind() != ast.CallKind || len(e.AsCall().Args()) != 1 {
+				return
+			}
+			if r, ok := nativeAST.SourceInfo().GetOffsetRange(e.ID()); ok && r.Start == wrapper {
+				receiver = e.AsCall().Args()[0]
 			}
 		}))
-		if receiver != nil {
-			return nativeAST.GetType(receiver.ID())
+		if receiver == nil {
+			return nil
 		}
-		if anchor.kind == gen.CELLexerLPAREN {
-			if grouped, iss := celEnv.Compile(content[anchor.end:tokens[len(tokens)-1].start]); iss.Err() == nil {
-				return grouped.OutputType()
-			}
-		}
-		return nil
+		return nativeAST.GetType(receiver.ID())
 	}
 	return nil
-}
-
-// receiverAnchor returns the token the parser records the expression that
-// tokens end with at: the opening bracket of a list, map, message, call, macro
-// or index that ends in its closing one, the dot of a field selection, and
-// otherwise the last token itself, a name or a literal.
-func receiverAnchor(tokens []celToken) (celToken, bool) {
-	n := len(tokens)
-	if n == 0 {
-		return celToken{}, false
-	}
-	switch last := tokens[n-1]; last.kind {
-	case gen.CELLexerRPAREN, gen.CELLexerRPRACKET, gen.CELLexerRBRACE:
-		opener, ok := matchingOpener(tokens, n-1)
-		if !ok {
-			return celToken{}, false
-		}
-		return tokens[opener], true
-	case gen.CELLexerIDENTIFIER:
-		if n > 1 && tokens[n-2].kind == gen.CELLexerDOT {
-			return tokens[n-2], true
-		}
-	}
-	return tokens[n-1], true
 }
 
 // expectedOperandType returns the type a binary operator expects of the

@@ -365,6 +365,30 @@ variables:
 		}
 	})
 
+	// The receiver is a message wherever it is being typed, including where
+	// a message cannot go and a field selected from it can.
+	for name, content := range map[string]string{
+		"field_initializer":         `cells.test.Nested{name: request.`,
+		"operand_in_initializer":    `cells.test.Nested{name: "x" + request.`,
+		"grouped_in_initializer":    `cells.test.Nested{name: (request).`,
+		"conditional_initializer":   `cells.test.Nested{name: true ? request.`,
+		"parenthesized_operand":     `(1 + request.`,
+		"function_argument":         `"a".startsWith(request.`,
+		"macro_predicate":           `[1].exists(x, request.`,
+		"macro_variable":            `[request].filter(r, r.`,
+		"index":                     `[1][request.`,
+		"presence_test":             `has(request.`,
+		"presence_test_of_variable": `[request].filter(r, has(r.`,
+	} {
+		t.Run("message_fields_in_"+name, func(t *testing.T) {
+			celPath := filepath.Join(dir, name+".cel")
+			openDocument(t, conn, celPath, content)
+
+			items := completionAt(t, conn, celPath, protocol.Position{Line: 0, Character: uint32(len(content))})
+			ok.Equal(t, labelsOf(items), []string{"inner", "method", "nested", "retries", "tags"})
+		})
+	}
+
 	t.Run("no_fields_on_a_scalar", func(t *testing.T) {
 		celPath := filepath.Join(dir, "scalar.cel")
 		openDocument(t, conn, celPath, "retries.")
