@@ -1,9 +1,11 @@
 package lsp
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"cel.dev/cel-go/cel"
@@ -95,7 +97,49 @@ func LoadConfig(path string) (*env.Config, error) {
 	if err := config.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if err := validateNames(config); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	return config, nil
+}
+
+// validateNames reports the features and limits in config that cel-go does not
+// know, which it otherwise ignores.
+//
+// cel-go does not export the names it knows, but [cel.Env.ToConfig] writes
+// back only those, so the ones missing from its result are unknown.
+func validateNames(config *env.Config) error {
+	if len(config.Features) == 0 && len(config.Limits) == 0 {
+		return nil
+	}
+	named := env.NewConfig(config.Name).SetStdLib(env.NewLibrarySubset().SetDisabled(true))
+	for _, feature := range config.Features {
+		named.AddFeatures(env.NewFeature(feature.Name, true))
+	}
+	for _, limit := range config.Limits {
+		// ToConfig leaves out a limit of 0.
+		named.AddLimits(env.NewLimit(limit.Name, 1))
+	}
+	celEnv, err := cel.NewCustomEnv(cel.FromConfig(named))
+	if err != nil {
+		return err
+	}
+	known, err := celEnv.ToConfig(config.Name)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, feature := range config.Features {
+		if !slices.ContainsFunc(known.Features, func(f *env.Feature) bool { return f.Name == feature.Name }) {
+			errs = append(errs, fmt.Errorf("unknown CEL feature %q", feature.Name))
+		}
+	}
+	for _, limit := range config.Limits {
+		if !slices.ContainsFunc(known.Limits, func(l *env.Limit) bool { return l.Name == limit.Name }) {
+			errs = append(errs, fmt.Errorf("unknown CEL limit %q", limit.Name))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // newEnvironment builds the environment described by opts: the CEL environment
@@ -211,7 +255,8 @@ func loadDescriptorSet(path string) (*descriptorpb.FileDescriptorSet, error) {
 	return descriptors, nil
 }
 
-// extensionOptionFactory resolves an extension named in a configuration.
+// extensionOptionFactory resolves an extension named in a configuration, and
+// rejects a validator cel-go does not know, which cel-go otherwise ignores.
 //
 // It answers for the names cel-go's own factory does not know, and for regex,
 // whose library refuses to install unless optional types are already present.
@@ -220,6 +265,11 @@ func loadDescriptorSet(path string) (*descriptorpb.FileDescriptorSet, error) {
 // version, since cells never persists a compiled expression and so has no
 // reason to reproduce an older one.
 func extensionOptionFactory(configElement any) (cel.EnvOption, bool) {
+	if validator, ok := configElement.(*env.Validator); ok {
+		// cel-go asks only about the validators it cannot resolve itself.
+		err := fmt.Errorf("unknown CEL validator %q", validator.Name)
+		return func(*cel.Env) (*cel.Env, error) { return nil, err }, true
+	}
 	extension, ok := configElement.(*env.Extension)
 	if !ok {
 		return nil, false

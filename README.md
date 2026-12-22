@@ -195,7 +195,8 @@ server, set `config` in your editor's `initializationOptions`:
 ```
 
 The configuration also accepts `container` and `imports` for namespacing,
-`functions` for host-provided functions, and `extensions` (see below).
+`functions` for host-provided functions, `extensions` (see below), and
+`features`, `limits`, and `validators` to match how the host sets up cel-go.
 `stdlib` subsetting is not supported.
 
 ### Protobuf schemas

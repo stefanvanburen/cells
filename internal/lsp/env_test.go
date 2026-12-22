@@ -201,18 +201,59 @@ func TestConfigExtensionVersion(t *testing.T) {
 	ok.Equal(t, len(diags), 0, ok.Sprintf("diagnostics: %v", diags))
 }
 
-func TestConfigUnknownExtension(t *testing.T) {
+func TestConfigUnknownNames(t *testing.T) {
 	t.Parallel()
 
-	opts := loadOptions(t, "name: test\nextensions:\n  - name: nope\n")
-
-	_, err := lsp.Check("1 + 1", opts)
-	if !ok.True(t, err != nil) {
-		return
+	tests := map[string]struct {
+		config string
+		// want is each part of the error, which is empty for a configuration
+		// that loads.
+		want []string
+	}{
+		// The name cells uses, and the names it accepts.
+		"extension": {
+			config: "extensions:\n  - name: nope\n",
+			want:   []string{`unknown CEL extension "nope"`, "available:"},
+		},
+		"feature": {
+			config: "features:\n  - name: cel.feature.nope\n    enabled: true\n",
+			want:   []string{`unknown CEL feature "cel.feature.nope"`},
+		},
+		"limit": {
+			config: "limits:\n  - name: cel.limit.nope\n    value: 10\n",
+			want:   []string{`unknown CEL limit "cel.limit.nope"`},
+		},
+		"validator": {
+			config: "validators:\n  - name: cel.validator.nope\n",
+			want:   []string{`unknown CEL validator "cel.validator.nope"`},
+		},
+		"known": {
+			config: "features:\n" +
+				"  - name: cel.feature.cross_type_numeric_comparisons\n    enabled: true\n" +
+				"  - name: cel.feature.backtick_escape_syntax\n    enabled: false\n" +
+				"limits:\n" +
+				"  - name: cel.limit.expression_code_points\n    value: 4096\n" +
+				"  - name: cel.limit.parse_error_recovery\n    value: 0\n" +
+				"validators:\n  - name: cel.validator.homogeneous_literals\n",
+		},
 	}
-	// The name cells uses, and the names it accepts.
-	ok.True(t, strings.Contains(err.Error(), `unknown CEL extension "nope"`), ok.Sprintf("error: %v", err))
-	ok.True(t, strings.Contains(err.Error(), "available:"), ok.Sprintf("error: %v", err))
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := lsp.Check("1 < 2.5", loadOptions(t, "name: test\n"+tt.config))
+			if len(tt.want) == 0 {
+				ok.NoError(t, err)
+				return
+			}
+			if !ok.True(t, err != nil) {
+				return
+			}
+			for _, want := range tt.want {
+				ok.True(t, strings.Contains(err.Error(), want), ok.Sprintf("error: %v", err))
+			}
+		})
+	}
 }
 
 func TestLoadConfigErrors(t *testing.T) {
