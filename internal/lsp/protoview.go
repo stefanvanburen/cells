@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"cel.dev/cel-go/cel"
@@ -85,10 +86,11 @@ func (s *server) TextDocumentContent(_ context.Context, params *protocol.TextDoc
 
 // protoFile returns the file at path that the descriptor sets describe, or
 // nil. Every environment is built from the same descriptor sets, so any one
-// of them will do.
+// built since they last changed will do.
 func (c *envCache) protoFile(path string) protoreflect.FileDescriptor {
+	current := c.statInputs("").descriptors
 	for _, e := range c.byPath {
-		if e.protoFiles == nil {
+		if e.protoFiles == nil || !slices.Equal(e.stamp.descriptors, current) {
 			continue
 		}
 		if file, err := e.protoFiles.FindFileByPath(path); err == nil {

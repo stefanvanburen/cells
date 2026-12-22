@@ -15,6 +15,7 @@ import (
 	"go.lsp.dev/uri"
 	"go.vanburen.xyz/cells/internal/lsp"
 	"go.vanburen.xyz/ok"
+	"google.golang.org/protobuf/types/descriptorpb"
 )
 
 // writeConfig writes a CEL environment configuration to a temporary file and
@@ -528,7 +529,8 @@ func (r *refreshRecorder) TextDocumentContentRefresh(_ context.Context, params *
 // changes is requested again when the configuration it was computed under is
 // edited, for each kind the client can be asked to refresh: inlay hints and
 // semantic tokens, diagnostics when the client pulls them, and each rendered
-// .proto file it has been sent.
+// .proto file it has been sent, which is then rendered from the descriptor
+// sets as they are now.
 func TestServerRequestsRefreshAfterConfigChange(t *testing.T) {
 	t.Parallel()
 
@@ -608,6 +610,13 @@ variables:
     type_name: list
     params: [{type_name: int}]
 `), 0o600))
+			if tt.content {
+				data, err := os.ReadFile(writeDescriptorSetWithout(t, func(file *descriptorpb.FileDescriptorProto) {
+					file.MessageType[0].Field[0].Name = new("http_method")
+				}))
+				ok.MustNoError(t, err)
+				ok.MustNoError(t, os.WriteFile(opts.DescriptorSets[0], data, 0o600))
+			}
 			requestHints()
 
 			var got []string
@@ -621,6 +630,13 @@ variables:
 			}
 			slices.Sort(got)
 			ok.Equal(t, got, tt.want)
+			if tt.content {
+				var result protocol.TextDocumentContentResult
+				_, err := conn.Call(ctx, "workspace/textDocumentContent", protocol.TextDocumentContentParams{URI: requestProtoURI}, &result)
+				ok.MustNoError(t, err)
+				ok.True(t, strings.Contains(result.Text, "http_method"), ok.Sprintf("text: %s", result.Text))
+				requestHints()
+			}
 			select {
 			case method := <-recorder.got:
 				t.Errorf("unexpected %s refresh", method)

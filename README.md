@@ -360,6 +360,13 @@ vim.lsp.config("cells", {
   capabilities = {
     workspace = { textDocumentContent = { dynamicRegistration = false } },
   },
+  handlers = {
+    -- Reload an open .proto when its descriptor set changes.
+    ["workspace/textDocumentContent/refresh"] = function(_, params)
+      vim.api.nvim_buf_call(vim.uri.to_buf(params.uri), vim.cmd.edit)
+      return vim.NIL
+    end,
+  },
 })
 
 vim.api.nvim_create_autocmd("BufReadCmd", {
