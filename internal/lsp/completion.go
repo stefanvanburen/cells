@@ -239,18 +239,31 @@ func boundCompletionItems(bound map[string]string) []protocol.CompletionItem {
 }
 
 // completionRegion returns the part of src that completion makes whole and
-// type-checks, with tokens, the tokens of src, rebased onto it. That is the
-// call chain holding the outermost bracket tokens leave open, such as
+// type-checks, with tokens, the tokens of src, brought into line with it. That
+// is the call chain holding the outermost bracket tokens leave open, such as
 // ["z"].map(s, s in true && ["z"].map(s, s, or all of src if no bracket is
 // open. Anything around that chain has no bearing on what the cursor is in,
 // and checking it costs time and can fail for reasons of its own, as && does
 // with the list that closing the macro makes.
+//
+// Each chain holding a bracket left open inside that one is made the argument
+// of a dyn call, itself left open, since what closing it makes might not fit
+// where the finished chain will: the list a filter makes is no string field,
+// but the size of that list might be an int one.
 func completionRegion(src string, tokens []celToken) (string, []celToken) {
 	open := openBrackets(tokens)
 	if len(open) == 0 {
 		return src, tokens
 	}
-	return rebase(src, tokens, chainStart(tokens, open[0]))
+	outer := chainStart(tokens, open[0])
+	for _, i := range slices.Backward(open[1:]) {
+		start := tokens[chainStart(tokens, i)].start
+		src = src[:start] + "dyn(" + src[start:]
+	}
+	if len(open) > 1 {
+		tokens = slices.DeleteFunc(lexCEL(src), func(tok celToken) bool { return tok.kind == gen.CELLexerCOMMENT })
+	}
+	return rebase(src, tokens, outer)
 }
 
 // openBrackets returns the indexes of the brackets tokens leave open, the
@@ -290,6 +303,12 @@ chain:
 				break chain
 			}
 			first = opener
+		case gen.CELLexerQUESTIONMARK:
+			// The optional selection in a.?b, rather than a conditional.
+			if first < 2 || tokens[first-2].kind != gen.CELLexerDOT {
+				break chain
+			}
+			first--
 		default:
 			break chain
 		}
