@@ -159,7 +159,16 @@ func (b *spanBuilder) build(expr ast.Expr) *spanNode {
 
 	var n *spanNode
 	switch expr.Kind() {
-	case ast.IdentKind, ast.LiteralKind:
+	case ast.LiteralKind:
+		// A negative number is recorded at its sign, with the length it has
+		// when no space follows that.
+		sign := b.anchor(expr.ID())
+		n = newNode(b.leaf(sign))
+		if b.kind(sign) == gen.CELLexerMINUS {
+			b.cover(n, b.step(sign, 1))
+		}
+
+	case ast.IdentKind:
 		if start, end, ok := exprByteRange(b.content, b.sourceInfo, expr.ID()); ok {
 			n = &spanNode{start: start, end: end}
 		}

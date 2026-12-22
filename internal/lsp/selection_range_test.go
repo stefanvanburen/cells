@@ -45,6 +45,7 @@ func TestSelectionRange(t *testing.T) {
 		{"grouped_chain", "a && (b && ‸c) && d", []string{"c", "b && c", "(b && c)", "a && (b && c) && d"}},
 		{"mixed_chain", "a || b && ‸c || d", []string{"c", "b && c", "a || b && c || d"}},
 		{"multiline", "// comment\nx &&\n  (‸y || z)", []string{"y", "y || z", "(y || z)", "x &&\n  (y || z)"}},
+		{"spaced_negative", "2 * (- ‸1)", []string{"- 1", "(- 1)", "2 * (- 1)"}},
 		{"unicode", `"é" + ‸x`, []string{"x", `"é" + x`}},
 		{"comment", "x + y // ‸note", []string{""}},
 		{"parse_error", "x + ‸", []string{""}},
