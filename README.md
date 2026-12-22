@@ -361,7 +361,7 @@ vim.lsp.config("cells", {
     workspace = { textDocumentContent = { dynamicRegistration = false } },
   },
   handlers = {
-    -- Reload an open .proto when its descriptor set changes.
+    -- Reload an open .proto when its descriptor set changes. Requires Neovim 0.13.
     ["workspace/textDocumentContent/refresh"] = function(_, params)
       vim.api.nvim_buf_call(vim.uri.to_buf(params.uri), vim.cmd.edit)
       return vim.NIL
