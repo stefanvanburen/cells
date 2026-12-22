@@ -143,8 +143,8 @@ every one of them reads as an undeclared reference:
 $ cat policy.cel
 request.method == "POST" && retries < 3
 $ cells check policy.cel
-policy.cel:1:1: warning: undeclared reference to 'request' (in container '')
-policy.cel:1:29: warning: undeclared reference to 'retries' (in container '')
+policy.cel:1:1: warning: undeclared reference to 'request'
+policy.cel:1:29: warning: undeclared reference to 'retries'
 ```
 
 Declare them in a [cel-go environment configuration](https://pkg.go.dev/cel.dev/cel-go/common/env#Config),
