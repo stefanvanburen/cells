@@ -351,4 +351,29 @@ vim.lsp.config("cells", {
 })
 ```
 
+Neovim does not open the `.proto` source that go to definition leads to with
+[descriptor sets](#protobuf-schemas) on its own. Declare support for it, and
+ask `cells` for the text:
+
+```lua
+vim.lsp.config("cells", {
+  capabilities = {
+    workspace = { textDocumentContent = { dynamicRegistration = false } },
+  },
+})
+
+vim.api.nvim_create_autocmd("BufReadCmd", {
+  pattern = "cells-proto:/*",
+  callback = function(ev)
+    local client = assert(vim.lsp.get_clients({ name = "cells" })[1], "cells is not running")
+    local response = assert(client:request_sync("workspace/textDocumentContent", { uri = ev.match }))
+    assert(not response.err, response.err and response.err.message)
+    vim.api.nvim_buf_set_lines(ev.buf, 0, -1, false, vim.split(response.result.text, "\n"))
+    vim.bo[ev.buf].buftype = "nofile"
+    vim.bo[ev.buf].readonly = true
+    vim.bo[ev.buf].filetype = "proto"
+  end,
+})
+```
+
 To verify it's working, open a `.cel` file and run `:checkhealth lsp` or `:LspInfo`.
