@@ -48,6 +48,7 @@ func TestConfigDeclaresVariables(t *testing.T) {
 
 	opts := loadOptions(t, `
 name: test
+container: acme.v1
 variables:
   - name: count
     type: "int"
@@ -63,7 +64,9 @@ variables:
 		{"declared_variable", "count > 1", ""},
 		{"declared_map_access", `request.method == "GET"`, ""},
 		{"type_error", `count + "x"`, "no matching overload"},
-		{"undeclared_variable", "nosuchvar > 1", "undeclared reference to 'nosuchvar'"},
+		{"undeclared_variable", "nosuchvar > 1", "undeclared reference to 'nosuchvar' (in container 'acme.v1')"},
+		{"misspelled_function", "sise([1])", "undeclared reference to 'sise' (in container 'acme.v1') (did you mean 'size'?)"},
+		{"misspelled_extension_function", "optional.off(1)", "undeclared reference to 'optional.off' (did you mean 'optional.of'?, enable the `optional` extension)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

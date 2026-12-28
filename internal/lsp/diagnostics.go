@@ -252,8 +252,9 @@ var didYouMeanRe = regexp.MustCompile(`\(did you mean '([^']+)'(?: or '([^']+)')
 var operatorNameRe = regexp.MustCompile(`'([^']+)'`)
 
 // undeclaredRe matches cel-go's undeclared-reference message, capturing the
-// name and the parenthesized hint, if any, that follows it.
-var undeclaredRe = regexp.MustCompile(`^(undeclared reference to '([^']+)')(?: \((.*)\))?$`)
+// name and the parenthesized hint, if any, that follows it. A configured
+// container comes between the two.
+var undeclaredRe = regexp.MustCompile(`^(undeclared reference to '([^']+)')(?: \(in container '[^']+'\))?(?: \((.*)\))?$`)
 
 // suggestionRe matches the hint cel-go gives for a name in a library the
 // environment lacks: the suggested name, then the Go option enabling it.
