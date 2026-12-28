@@ -14,6 +14,7 @@ import (
 	"os"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -79,7 +80,7 @@ func ServeStream(ctx context.Context, rwc io.ReadWriteCloser, opts Options) erro
 	// contract; under synchronous dispatch the request is recycled as soon as
 	// the handler returns, racing that derivation. cells' requests complete
 	// near-instantly, so $/cancelRequest support isn't worth the tradeoff.
-	conn.Go(ctx, recoverPanics(os.Stderr, s.lifecycleGuard(protocol.ServerHandler(s, jsonrpc2.MethodNotFoundHandler))))
+	conn.Go(ctx, keepSession(os.Stderr, s.lifecycleGuard(protocol.ServerHandler(s, jsonrpc2.MethodNotFoundHandler))))
 	<-conn.Done()
 	return nil
 }
@@ -197,13 +198,14 @@ func (s *server) lifecycleGuard(next jsonrpc2.Handler) jsonrpc2.Handler {
 	}
 }
 
-// recoverPanics keeps a handler that panics from ending the session, which
-// jsonrpc2 does by failing the connection. A call that panics is answered with
-// an internal error naming the panic; a notification that panics is dropped,
-// since jsonrpc2 also fails the connection on a notification's error. Either
-// way the stack is written to stderr, which editors keep in their log of the
-// server.
-func recoverPanics(stderr io.Writer, next jsonrpc2.Handler) jsonrpc2.Handler {
+// keepSession keeps a handler that panics, or that returns an error for a
+// notification, from ending the session, which jsonrpc2 does by failing the
+// connection. A call that panics is answered with an internal error naming the
+// panic; a notification that fails either way is dropped. The stack or the
+// error is written to stderr, which editors keep in their log of the server,
+// except for the errors of "$/" notifications: the specification lets a server
+// ignore those, and clients send $/cancelRequest routinely.
+func keepSession(stderr io.Writer, next jsonrpc2.Handler) jsonrpc2.Handler {
 	return func(ctx context.Context, req *jsonrpc2.Request) (result any, err error) {
 		defer func() {
 			r := recover()
@@ -216,7 +218,14 @@ func recoverPanics(stderr io.Writer, next jsonrpc2.Handler) jsonrpc2.Handler {
 				err = jsonrpc2.Errorf(jsonrpc2.InternalError, "%s panicked: %v", req.Method(), r)
 			}
 		}()
-		return next(ctx, req)
+		result, err = next(ctx, req)
+		if err != nil && !req.IsCall() {
+			if !strings.HasPrefix(req.Method(), "$/") {
+				fmt.Fprintf(stderr, "%s failed: %v\n", req.Method(), err)
+			}
+			return nil, nil
+		}
+		return result, err
 	}
 }
 

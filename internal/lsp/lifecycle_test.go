@@ -44,21 +44,32 @@ func TestLifecycleRequestBeforeInitialize(t *testing.T) {
 	ok.MustNoError(t, hoverRequest(t, conn))
 }
 
-func TestLifecycleNotificationBeforeInitializeIsDropped(t *testing.T) {
+// A notification has nobody to refuse to, so one the server cannot handle is
+// dropped rather than answered. The session has to survive it, both before and
+// after it is initialized.
+func TestLifecycleSurvivesNotification(t *testing.T) {
 	t.Parallel()
 
-	conn := newLSPClient(t, protocol.UnimplementedClient{}, lsp.Options{})
+	for _, test := range []struct{ name, method, params string }{
+		{"valid", "textDocument/didOpen", `{"textDocument": {"uri": "file:///a.cel", "languageId": "cel", "version": 1, "text": "1 +"}}`},
+		{"cancel", "$/cancelRequest", `{"id": 4}`},
+		{"unknown", "zork", `{}`},
+		{"document not open", "textDocument/didChange", `{"textDocument": {"uri": "file:///a.cel", "version": 2}, "contentChanges": [{"text": "1"}]}`},
+		{"malformed params", "textDocument/didOpen", `{"textDocument": 7}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 
-	// A notification has nobody to refuse to, so it is dropped rather than
-	// answered. The server has to survive it either way.
-	ok.MustNoError(t, conn.Notify(t.Context(), "textDocument/didOpen", protocol.DidOpenTextDocumentParams{
-		TextDocument: protocol.TextDocumentItem{
-			URI: "file:///dropped.cel", LanguageID: "cel", Version: 1, Text: "1 +",
-		},
-	}))
+			conn := newLSPClient(t, protocol.UnimplementedClient{}, lsp.Options{})
+			params := jsonrpc2.RawMessage(test.params)
 
-	initializeServer(t, conn, "")
-	ok.MustNoError(t, hoverRequest(t, conn))
+			ok.MustNoError(t, conn.Notify(t.Context(), test.method, params))
+			initializeServer(t, conn, "")
+
+			ok.MustNoError(t, conn.Notify(t.Context(), test.method, params))
+			ok.MustNoError(t, hoverRequest(t, conn))
+		})
+	}
 }
 
 func TestLifecycleSecondInitialize(t *testing.T) {

@@ -34,7 +34,7 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-func TestRecoverPanics(t *testing.T) {
+func TestKeepSession(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 
@@ -49,10 +49,13 @@ func TestRecoverPanics(t *testing.T) {
 		if strings.HasPrefix(req.Method(), "panic") {
 			panic("boom")
 		}
+		if strings.HasSuffix(req.Method(), "fail") {
+			return nil, errors.New("bang")
+		}
 		return "pong", nil
 	}
 	server := jsonrpc2.NewConn(jsonrpc2.NewStream(serverPipe))
-	server.Go(ctx, recoverPanics(&stderr, handler))
+	server.Go(ctx, keepSession(&stderr, handler))
 
 	client := jsonrpc2.NewConn(jsonrpc2.NewStream(clientPipe))
 	client.Go(ctx, jsonrpc2.MethodNotFoundHandler)
@@ -69,7 +72,16 @@ func TestRecoverPanics(t *testing.T) {
 	// A notification that panics is dropped.
 	ok.MustNoError(t, client.Notify(ctx, "panicNotify", nil))
 
-	// The connection survives both.
+	// A call that fails is answered with its error, and a notification that
+	// fails is dropped.
+	_, err = client.Call(ctx, "fail", nil, nil)
+	if ok.True(t, errors.As(err, &rpcErr)) {
+		ok.Equal(t, rpcErr.Message, "bang")
+	}
+	ok.MustNoError(t, client.Notify(ctx, "fail", nil))
+	ok.MustNoError(t, client.Notify(ctx, "$/fail", nil))
+
+	// The connection survives them all.
 	var got string
 	_, err = client.Call(ctx, "ping", nil, &got)
 	ok.MustNoError(t, err)
@@ -78,4 +90,5 @@ func TestRecoverPanics(t *testing.T) {
 	out := stderr.String()
 	ok.True(t, strings.Contains(out, "panicCall panicked: boom\n"))
 	ok.True(t, strings.Contains(out, "panicNotify panicked: boom\n"))
+	ok.Equal(t, strings.Count(out, "fail failed: bang\n"), 1)
 }
