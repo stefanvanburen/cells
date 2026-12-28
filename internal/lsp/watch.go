@@ -8,7 +8,6 @@ import (
 
 	"encoding/json/v2"
 	"go.lsp.dev/protocol"
-	"go.lsp.dev/uri"
 )
 
 // watchRegistrationID names the one registration cells makes for
@@ -75,12 +74,8 @@ func (s *server) watchers() []protocol.FileSystemWatcher {
 		named = append(named, s.envs.opts.ConfigPath)
 	}
 	for _, path := range named {
-		path, err := filepath.Abs(path)
-		if err != nil {
-			continue
-		}
 		watchers = append(watchers, protocol.FileSystemWatcher{GlobPattern: &protocol.RelativePattern{
-			BaseURI: protocol.URI(uri.File(filepath.Dir(path))),
+			BaseURI: protocol.URI(fileURI(filepath.Dir(path))),
 			Pattern: protocol.Pattern(filepath.Base(path)),
 		}})
 	}

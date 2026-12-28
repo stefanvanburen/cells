@@ -9,7 +9,6 @@ import (
 	"cel.dev/cel-go/cel"
 	celast "cel.dev/cel-go/common/ast"
 	"go.lsp.dev/protocol"
-	lspuri "go.lsp.dev/uri"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -179,7 +178,7 @@ func yamlNodeLocation(path, content string, node *yaml.Node) protocol.Location {
 	startLine, startCol := byteOffsetToLineCol(content, start)
 	endLine, endCol := byteOffsetToLineCol(content, start+len(node.Value))
 	return protocol.Location{
-		URI: lspuri.File(path),
+		URI: fileURI(path),
 		Range: protocol.Range{
 			Start: protocol.Position{Line: startLine, Character: startCol},
 			End:   protocol.Position{Line: endLine, Character: endCol},

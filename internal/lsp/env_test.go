@@ -27,6 +27,16 @@ func writeConfig(t *testing.T, yaml string) string {
 	return path
 }
 
+// relativePath returns path relative to the working directory.
+func relativePath(t *testing.T, path string) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	ok.MustNoError(t, err)
+	rel, err := filepath.Rel(wd, path)
+	ok.MustNoError(t, err)
+	return rel
+}
+
 // loadOptions writes a configuration and returns Options naming it.
 func loadOptions(t *testing.T, yaml string) lsp.Options {
 	t.Helper()
@@ -746,7 +756,10 @@ func TestServerRegistersFileWatchers(t *testing.T) {
 			ctx := t.Context()
 
 			recorder := &registrationRecorder{got: make(chan protocol.Registration, 1)}
-			conn := newLSPClient(t, recorder, lsp.Options{ConfigPath: configPath, DescriptorSets: []string{descriptorPath}})
+			conn := newLSPClient(t, recorder, lsp.Options{
+				ConfigPath:     relativePath(t, configPath),
+				DescriptorSets: []string{descriptorPath},
+			})
 			params := protocol.InitializeParams{
 				Capabilities: protocol.ClientCapabilities{
 					Workspace: &protocol.WorkspaceClientCapabilities{DidChangeWatchedFiles: tt.capabilities},

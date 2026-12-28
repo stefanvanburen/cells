@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"path/filepath"
 	"slices"
 
 	"cel.dev/cel-go/cel"
@@ -11,6 +12,17 @@ import (
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 )
+
+// fileURI returns the URI of the file at path. A relative path is resolved
+// against the working directory: [uri.File] would root it at "/" instead.
+func fileURI(path string) uri.URI {
+	// Abs fails only without a working directory, where a relative path names
+	// no file.
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	return uri.File(path)
+}
 
 // file tracks a single open document.
 //

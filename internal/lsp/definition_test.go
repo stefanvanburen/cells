@@ -2,6 +2,7 @@ package lsp_test
 
 import (
 	"cmp"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -44,7 +45,8 @@ functions:
 func TestDefinitionPointsAtTheConfiguration(t *testing.T) {
 	t.Parallel()
 
-	opts := lsp.Options{ConfigPath: writeConfig(t, definitionConfig)}
+	// A definition names the configuration the way the options do.
+	opts := lsp.Options{ConfigPath: relativePath(t, writeConfig(t, definitionConfig))}
 
 	// Columns are 1-indexed: `retries < 3 && isAdmin(request.user)`.
 	tests := []struct {
@@ -173,7 +175,7 @@ func TestDefinitionOfAMacroBinding(t *testing.T) {
 				return
 			}
 			// The declaration is in the expression itself, not the config.
-			ok.Equal(t, got.Path, "/p.cel")
+			ok.Equal(t, got.Path, "p.cel")
 			ok.Equal(t, got.Line, 1)
 			ok.Equal(t, got.Col, tt.wantCol)
 		})
@@ -206,7 +208,8 @@ func TestDefinitionMissingFromConfiguration(t *testing.T) {
 }
 
 // The server answers textDocument/definition with the location in the
-// configuration it discovered for the document.
+// configuration that governs the document, whether it discovered that or was
+// told of it.
 func TestServerDefinition(t *testing.T) {
 	t.Parallel()
 
@@ -214,26 +217,42 @@ func TestServerDefinition(t *testing.T) {
 	configPath := filepath.Join(dir, lsp.ConfigFileName)
 	ok.MustNoError(t, os.WriteFile(configPath, []byte(definitionConfig), 0o600))
 	celPath := filepath.Join(dir, "a.cel")
+	relative := relativePath(t, configPath)
 
-	conn := newLSPClient(t, protocol.UnimplementedClient{}, lsp.Options{})
-	initializeServer(t, conn, "")
-	openDocument(t, conn, celPath, "retries < 3")
-
-	var locations []protocol.Location
-	_, err := conn.Call(t.Context(), "textDocument/definition", protocol.DefinitionParams{
-		TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(celPath)},
-		Position:     protocol.Position{Line: 0, Character: 0},
-	}, &locations)
-	ok.MustNoError(t, err)
-
-	if !ok.Equal(t, len(locations), 1, ok.Sprintf("locations: %v", locations)) {
-		return
+	tests := []struct {
+		name        string
+		opts        lsp.Options
+		initOptions string
+	}{
+		{name: "discovered"},
+		{name: "relative_option", opts: lsp.Options{ConfigPath: relative}},
+		{name: "relative_initialization_option", initOptions: fmt.Sprintf(`{"config": %q}`, relative)},
 	}
-	ok.Equal(t, locations[0].URI, uri.File(configPath))
-	ok.Equal(t, locations[0].Range.Start.Line, uint32(4))
-	ok.Equal(t, locations[0].Range.Start.Character, uint32(10))
-	// The range covers the declared name.
-	ok.Equal(t, locations[0].Range.End.Character, uint32(10+len("retries")))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			conn := newLSPClient(t, protocol.UnimplementedClient{}, tt.opts)
+			initializeServer(t, conn, tt.initOptions)
+			openDocument(t, conn, celPath, "retries < 3")
+
+			var locations []protocol.Location
+			_, err := conn.Call(t.Context(), "textDocument/definition", protocol.DefinitionParams{
+				TextDocument: protocol.TextDocumentIdentifier{URI: uri.File(celPath)},
+				Position:     protocol.Position{Line: 0, Character: 0},
+			}, &locations)
+			ok.MustNoError(t, err)
+
+			if !ok.Equal(t, len(locations), 1, ok.Sprintf("locations: %v", locations)) {
+				return
+			}
+			ok.Equal(t, locations[0].URI, uri.File(configPath))
+			ok.Equal(t, locations[0].Range.Start.Line, uint32(4))
+			ok.Equal(t, locations[0].Range.Start.Character, uint32(10))
+			// The range covers the declared name.
+			ok.Equal(t, locations[0].Range.End.Character, uint32(10+len("retries")))
+		})
+	}
 }
 
 func TestDefinitionCapability(t *testing.T) {

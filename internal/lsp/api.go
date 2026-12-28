@@ -4,7 +4,6 @@ import (
 	"slices"
 
 	"go.lsp.dev/protocol"
-	lspuri "go.lsp.dev/uri"
 )
 
 // ExtensionNames returns the names of the CEL extension libraries that can be
@@ -178,13 +177,13 @@ type Definition struct {
 // is no such name, or nothing that declared it.
 //
 // Unlike the other entry points this one takes the file's path, because its
-// result names a file.
+// result names a file: path or the configuration's, as the caller spelled it.
 func FindDefinition(path, content string, line, col int, opts Options) (Definition, bool, error) {
 	docEnv, err := newEnvironment(opts)
 	if err != nil {
 		return Definition{}, false, err
 	}
-	f := &file{uri: lspuri.File(path), content: content}
+	f := &file{uri: fileURI(path), content: content}
 	location, found := computeDefinition(f, docEnv.celEnv, docEnv.configPath, protocol.Position{
 		Line:      uint32(line - 1),
 		Character: uint32(col - 1),
@@ -192,8 +191,12 @@ func FindDefinition(path, content string, line, col int, opts Options) (Definiti
 	if !found {
 		return Definition{}, false, nil
 	}
+	declaredIn := docEnv.configPath
+	if location.URI == f.uri {
+		declaredIn = path
+	}
 	return Definition{
-		Path:    location.URI.FsPath(),
+		Path:    declaredIn,
 		Line:    int(location.Range.Start.Line) + 1,
 		Col:     int(location.Range.Start.Character) + 1,
 		EndLine: int(location.Range.End.Line) + 1,

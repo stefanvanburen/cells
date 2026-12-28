@@ -33,7 +33,10 @@ func TestCodeActionQuickFixes(t *testing.T) {
 		// cursor is the position code actions are requested at.
 		cursor protocol.Position
 		only   []protocol.CodeActionKind
-		want   []fix
+		// relative is whether the server is started with the configuration's
+		// path, relative to the working directory, rather than finding it.
+		relative bool
+		want     []fix
 	}{
 		{
 			name:    "global function",
@@ -91,6 +94,17 @@ func TestCodeActionQuickFixes(t *testing.T) {
 			config:  enablesMath,
 			content: "'a'.upperAscii()",
 			cursor:  protocol.Position{Character: 6},
+			want: []fix{{
+				"Enable the `strings` extension", true, "'a'.upperAscii()",
+				"name: test\nextensions:\n  - name: strings\n  - name: math\n",
+			}},
+		},
+		{
+			name:     "extension added to a configuration named by a relative path",
+			config:   enablesMath,
+			content:  "'a'.upperAscii()",
+			cursor:   protocol.Position{Character: 6},
+			relative: true,
 			want: []fix{{
 				"Enable the `strings` extension", true, "'a'.upperAscii()",
 				"name: test\nextensions:\n  - name: strings\n  - name: math\n",
@@ -169,7 +183,11 @@ func TestCodeActionQuickFixes(t *testing.T) {
 				ok.MustNoError(t, os.WriteFile(configPath, []byte(tt.config), 0o600))
 			}
 			celPath := filepath.Join(dir, "a.cel")
-			conn := newLSPClient(t, protocol.UnimplementedClient{}, lsp.Options{})
+			var opts lsp.Options
+			if tt.relative {
+				opts.ConfigPath = relativePath(t, configPath)
+			}
+			conn := newLSPClient(t, protocol.UnimplementedClient{}, opts)
 			initializeServer(t, conn, "")
 			openAndDiagnose(t, conn, celPath, tt.content)
 

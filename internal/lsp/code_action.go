@@ -76,7 +76,7 @@ func enableExtensionActions(docURI uri.URI, configPath string, d protocol.Diagno
 		if !ok {
 			continue
 		}
-		changes := map[uri.URI][]protocol.TextEdit{uri.File(configPath): {edit}}
+		changes := map[uri.URI][]protocol.TextEdit{fileURI(configPath): {edit}}
 		title := fmt.Sprintf("Enable the `%s` extension", ext)
 		if len(data.Suggestions) > 0 {
 			changes[docURI] = []protocol.TextEdit{{Range: d.Range, NewText: data.Suggestions[0]}}
