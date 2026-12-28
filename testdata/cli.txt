@@ -1,0 +1,250 @@
+# The command line: what it prints, and its exit codes.
+file /w/a.cel "user.size() + [1].map(x, x)[0]"
+file /w/bad.cel "1 +"
+file /w/crlf.cel "﻿1+2 ||\r\ntrue\r\n"
+file /w/d/cel.yaml "variables:\n  - name: user\n    type_name: string\n    description: Who asks.\n"
+file /w/d/e/a.cel "user.size() + [1].map(x, x)[0]"
+file /w/broken.yaml "nope: 1\n"
+file a.cel "user.size() + [1].map(x, x)[0]"
+file cel.yaml "variables:\n  - name: user\n    type_name: string\n    description: Who asks.\n"
+$ --help
+  A language server for CEL (Common Expression Language)
+  
+  Usage:
+    cells [flags] <command>
+  
+  Available Commands:
+    check         Check CEL source files for parse and type errors
+    definition    Show where the name at the given position was declared
+    format        Format CEL source files
+    hover         Show documentation for the element at the given position
+    references    List all references to the element at the given position
+    rename        Rename the identifier at the given position
+    serve         Start the CEL language server (communicates over stdin/stdout)
+    version       Show the version
+  
+  Flags:
+    --config string                 path to a CEL environment configuration
+                                    declaring variables and types
+    --descriptor-set stringSlice    path to an encoded FileDescriptorSet making
+                                    its message types resolvable (repeatable)
+    --ext stringSlice               enable a CEL extension library (repeatable);
+                                    one of: bindings, comprehensions, encoders,
+                                    hmac, jwt, lists, math, network, optional,
+                                    protos, regex, sets, strings
+    --version                       show the version, as the version command does
+  
+  Use "cells [command] --help" for more information about a command.
+$ help
+! error: unknown command "help"
+? 2
+$ chek /w/a.cel
+! error: unknown command "chek". Did you mean one of these?
+! 	check
+? 2
+$ xyz
+! error: unknown command "xyz"
+? 2
+$ --nope
+! error: command "cells": flag provided but not defined: -nope
+? 2
+$ check --help
+  Check CEL source files for parse and type errors
+  
+  Usage:
+    cells check <file|-> [file...]
+  
+  Inherited Flags:
+    --config string                 path to a CEL environment configuration
+                                    declaring variables and types
+    --descriptor-set stringSlice    path to an encoded FileDescriptorSet making
+                                    its message types resolvable (repeatable)
+    --ext stringSlice               enable a CEL extension library (repeatable);
+                                    one of: bindings, comprehensions, encoders,
+                                    hmac, jwt, lists, math, network, optional,
+                                    protos, regex, sets, strings
+$ format -h
+  Format CEL source files
+  
+  Usage:
+    cells format [--write] [--diff] [file...]
+  
+  Flags:
+    -d, --diff     display diffs instead of rewriting files
+    -w, --write    write result to source file instead of stdout
+  
+  Inherited Flags:
+    --config string                 path to a CEL environment configuration
+                                    declaring variables and types
+    --descriptor-set stringSlice    path to an encoded FileDescriptorSet making
+                                    its message types resolvable (repeatable)
+    --ext stringSlice               enable a CEL extension library (repeatable);
+                                    one of: bindings, comprehensions, encoders,
+                                    hmac, jwt, lists, math, network, optional,
+                                    protos, regex, sets, strings
+$ rename --help
+  Rename the identifier at the given position
+  
+  Usage:
+    cells rename --new-name=<name> [--write] <file>:<line>:<col>
+  
+  Flags:
+        --new-name string    new name for the identifier (required)
+    -w, --write              write result to source file instead of stdout
+  
+  Inherited Flags:
+    --config string                 path to a CEL environment configuration
+                                    declaring variables and types
+    --descriptor-set stringSlice    path to an encoded FileDescriptorSet making
+                                    its message types resolvable (repeatable)
+    --ext stringSlice               enable a CEL extension library (repeatable);
+                                    one of: bindings, comprehensions, encoders,
+                                    hmac, jwt, lists, math, network, optional,
+                                    protos, regex, sets, strings
+$ check
+! error: check: no files specified
+? 2
+$ check /w/a.cel
+  /w/a.cel:1:1: warning: undeclared reference to 'user'
+? 1
+$ check /w/bad.cel /w/d/e/a.cel /w/none.cel
+  /w/bad.cel:1:4: error: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}
+! /w/none.cel: open /w/none.cel: no such file or directory
+? 2
+$ check --ext nope /w/a.cel
+! error: unknown CEL extension "nope" (available: bindings, comprehensions, encoders, hmac, jwt, lists, math, network, optional, protos, regex, sets, strings)
+? 2
+$ check --ext
+! error: command "cells check": flag needs an argument: -ext
+? 2
+$ check --config /w/broken.yaml /w/a.cel
+  /w/a.cel:1:1: error: undeclared reference to 'user'
+? 1
+$ check --config /w/none.yaml /w/a.cel
+! error: --config: open /w/none.yaml: no such file or directory
+? 2
+$ check --config /w/d/cel.yaml --ext strings,math /w/a.cel
+! error: unknown CEL extension "strings,math" (available: bindings, comprehensions, encoders, hmac, jwt, lists, math, network, optional, protos, regex, sets, strings)
+? 2
+$ --config=/w/d/cel.yaml check -- /w/a.cel
+$ check --descriptor-set /w/none /w/a.cel
+! /w/a.cel: open /w/none: no such file or directory
+? 2
+$ check --descriptor-set /w/a.cel /w/a.cel
+! /w/a.cel: /w/a.cel: not a FileDescriptorSet: proto: cannot parse invalid wire-format data
+? 2
+$ check - -
+! error: check: stdin (-) can be named only once
+? 2
+$ format /w/a.cel
+  user.size() + [1].map(x, x)[0]
+\
+$ format /w/bad.cel
+! /w/bad.cel:1:4: error: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}
+? 1
+$ format /w/crlf.cel
+! /w/crlf.cel:1:1: error: Syntax error: token recognition error at: '﻿'
+? 1
+$ format -d /w/crlf.cel
+! /w/crlf.cel:1:1: error: Syntax error: token recognition error at: '﻿'
+? 1
+$ format --diff /w/none.cel
+! /w/none.cel: open /w/none.cel: no such file or directory
+? 2
+$ format --write=maybe /w/a.cel
+! error: command "cells format": invalid boolean value "maybe" for -write: parse error
+? 2
+$ format --write -
+! error: format: cannot use --write with stdin
+? 2
+$ hover /w/d/e/a.cel:1:2
+  `user`: `string`
+  
+  Who asks.
+$ hover /w/d/e/a.cel:1:7
+  `size`
+  
+  compute the size of a list or map, the number of characters in a string,
+  or the number of bytes in a sequence
+  
+  **Overloads**:
+  - `string.size() -> int`
+  
+  [CEL by Example](https://celbyexample.com/strings/#size)
+$ hover /w/d/e/a.cel:1:11
+$ hover /w/d/e/a.cel
+! error: invalid position "/w/d/e/a.cel": expected file:line:col
+? 2
+$ hover /w/d/e/a.cel:1
+! error: invalid position "/w/d/e/a.cel:1": expected file:line:col
+? 2
+$ hover /w/d/e/a.cel:0:1
+! error: line and column must be >= 1 in "/w/d/e/a.cel:0:1"
+? 2
+$ hover /w/d/e/a.cel:x:1
+! error: invalid line number in "/w/d/e/a.cel:x:1": strconv.Atoi: parsing "x": invalid syntax
+? 2
+$ hover /w/none.cel:1:1
+! error: reading /w/none.cel: open /w/none.cel: no such file or directory
+? 2
+$ references /w/a.cel:1:25
+$ definition /w/a.cel:1:25
+$ definition /w/d/e/a.cel:1:1
+  /w/d/cel.yaml:2:11
+$ definition a.cel:1:25
+$ --config cel.yaml definition a.cel:1:1
+  cel.yaml:2:11
+$ rename /w/a.cel:1:25
+! error: command "cells rename": required flag "-new-name" not set
+? 2
+$ rename --new-name in /w/a.cel:1:25
+  user.size() + [1].map(x, x)[0]
+\
+$ rename --new-name y /w/a.cel:1:25
+  user.size() + [1].map(x, x)[0]
+\
+$ rename --new-name y /w/a.cel:1:1
+  y.size() + [1].map(x, x)[0]
+\
+$ rename --new-name user /w/a.cel:1:25
+  user.size() + [1].map(x, x)[0]
+\
+$ rename --write --new-name y /w/a.cel:1:25
+$ format /w/a.cel
+  user.size() + [1].map(x, x)[0]
+\
+$ format --write /w/crlf.cel /w/a.cel
+! /w/crlf.cel:1:1: error: Syntax error: token recognition error at: '﻿'
+? 1
+$ format --diff /w/crlf.cel
+! /w/crlf.cel:1:1: error: Syntax error: token recognition error at: '﻿'
+? 1
+$ hover /w/a.cel:1:1 /w/a.cel:1:1
+! error: hover: expected one argument of the form file:line:col
+? 2
+$ serve --config /w/none.yaml
+! error: --config: open /w/none.yaml: no such file or directory
+? 2
+| 1+2
+$ format
+  1 + 2
+| 1+2
+$ format -d -
+  --- <stdin>
+  +++ <stdin>
+  @@ -1 +1 @@
+  -1+2
+  +1 + 2
+? 1
+| 1+
+$ check -
+  <stdin>:2:1: error: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}
+? 1
+| 1+
+$ format
+! <stdin>:2:1: error: Syntax error: mismatched input '<EOF>' expecting {'[', '{', '(', '.', '-', '!', 'true', 'false', 'null', NUM_FLOAT, NUM_INT, NUM_UINT, STRING, BYTES, IDENTIFIER}
+? 1
+| siz(1)
+$ check -
+  <stdin>:1:1: error: undeclared reference to 'siz' (did you mean 'size'?)
+? 1

@@ -1,0 +1,1056 @@
+namespace cel.parse
+
+/// The accumulator variable of the comprehensions macros expand to, and the
+/// one older versions of CEL used.
+const ACCUMULATOR: str = "@result"
+const OLD_ACCUMULATOR: str = "__result__"
+const UNUSED: str = "#unused"
+const OPT_TARGET: str = "@target"
+const SORT_INPUT: str = "@__sortBy_input__"
+
+const RESERVED: [str; 21] = [
+    "as", "break", "const", "continue", "else", "false", "for", "function", "if", "import", "in"
+    "let", "loop", "package", "namespace", "null", "return", "true", "var", "void", "while"
+]
+
+/// A syntax that stands for others.
+@derive(Copy, Eq, Show)
+pub enum Macro {
+    Has
+    All
+    Exists
+    ExistsOne
+    MapTo
+    Filter
+    All2
+    Exists2
+    ExistsOne2
+    TransformList
+    TransformMap
+    TransformMapEntry
+    Bind
+    /// The first form evaluates its target twice.
+    OptMapOld
+    OptFlatMapOld
+    OptMap
+    OptFlatMap
+    Least
+    Greatest
+    GetExt
+    HasExt
+    SortBy
+}
+
+/// How a call must look to be a macro. `args` is -1 for any number of them.
+@derive(Eq, Hash)
+pub struct MacroKey {
+    pub name: str
+    pub args: i64
+    pub member: bool
+}
+
+/// What a parse accepts.
+pub struct Options {
+    pub macros: Map<MacroKey, Macro>
+    pub optional_syntax: bool = false
+    /// Whether to parse a chain of `&&` or `||` as one call.
+    pub variadic_logic: bool = false
+    pub max_code_points: u64 = 100000
+    pub max_depth: u64 = 250
+    pub max_recoveries: u64 = 30
+    /// How many expressions macros can expand to.
+    pub max_nodes: u64 = 100000
+}
+
+pub fn Options.new() -> Options { Options { macros: Map.new() } }
+
+pub fn Options.add(mut o: Options, name: str, args: i64, member: bool, m: Macro) {
+    o.macros.insert(MacroKey { name: name.clone(), args, member }, m)
+}
+
+pub fn Options.add_standard(mut o: Options) {
+    o.add("has", 1, false, .Has)
+    o.add("all", 2, true, .All)
+    o.add("exists", 2, true, .Exists)
+    o.add("exists_one", 2, true, .ExistsOne)
+    o.add("existsOne", 2, true, .ExistsOne)
+    o.add("map", 2, true, .MapTo)
+    o.add("map", 3, true, .MapTo)
+    o.add("filter", 2, true, .Filter)
+}
+
+pub struct Parsed {
+    pub ast: cel.ast.Ast
+    pub issues: cel.ast.Issues
+    pub line_starts: Vec<u64>
+}
+
+/// Stops building.
+struct TooDeep { }
+
+struct Builder {
+    ast: cel.ast.Ast
+    issues: cel.ast.Issues
+    options: Options
+    line_starts: Vec<u64>
+    next_id: i64
+    depth: u64
+}
+
+pub fn parse(mut p: cel.syntax.Parser, options: Options, text: str) -> Parsed {
+    let size = std.text.char_count(text)
+    if size > options.max_code_points {
+        let issues = cel.ast.Issues {}
+        issues.add(0, cel.ast.NOWHERE, "expression code point size exceeds limit: size: $size, limit ${options.max_code_points}")
+        return Parsed { ast: cel.ast.Ast.new(), issues, line_starts: [] }
+    }
+    let root = p.parse(text, options.max_depth, options.max_recoveries)
+    let b = Builder {
+        ast: cel.ast.Ast.new(), issues: cel.ast.Issues { list: p.issues.list.clone(), count: p.issues.count }
+        options: options.clone(), line_starts: p.tree.line_starts.clone(), next_id: 1, depth: 0
+    }
+    if root is .Some(r) {
+        b.ast.root = visit(mut b, p.tree, r.to_i64()) catch {
+            TooDeep {} => {
+                b.issues.add(0, cel.ast.NOWHERE, "max recursion depth exceeded")
+                0u64
+            }
+        }
+    }
+    b.issues.sort()
+    Parsed { ast: b.ast, issues: b.issues, line_starts: b.line_starts }
+}
+
+// ---------------------------------------------------------------------------
+// Ids and positions
+
+/// What an id is given for.
+@derive(Copy)
+enum Place {
+    Nowhere
+    Node { index: u64 }
+    Tok { index: i64 }
+    At { range: cel.ast.Range }
+}
+
+priv fn new_id(mut b: Builder, t: cel.syntax.Tree, place: Place) -> i64 {
+    let range = match place {
+        .Nowhere => cel.ast.Range { start: -1, stop: -1 }
+        .Node(n) => {
+            let start = t.toks[t.nodes[n].start].start.to_i64()
+            cel.ast.Range { start, stop: start + t.text_len(n).to_i64() }
+        }
+        .Tok(i) => {
+            if i < 0 { return -1 }
+            let start = t.toks[i.to_u64()].start.to_i64()
+            cel.ast.Range { start, stop: start + t.text(i.to_u64()).len().to_i64() }
+        }
+        .At(r) => r
+    }
+    range_id(mut b, range)
+}
+
+priv fn range_id(mut b: Builder, range: cel.ast.Range) -> i64 {
+    let id = b.next_id
+    b.ast.ranges.insert(id, range)
+    b.next_id += 1
+    id
+}
+
+priv fn delete_id(mut b: Builder, id: i64) {
+    let _ = b.ast.ranges.remove(id) ?? cel.ast.Range { start: 0, stop: 0 }
+    if id == b.next_id - 1 { b.next_id -= 1 }
+}
+
+priv fn location(b: Builder, id: i64) -> cel.ast.Location {
+    if b.ast.ranges.lookup(id) is .Some(r) { cel.ast.locate(b.line_starts, r.start) } else { cel.ast.NOWHERE }
+}
+
+priv fn unspecified(mut b: Builder, t: cel.syntax.Tree, place: Place) -> u64 {
+    let id = new_id(mut b, t, place)
+    b.ast.add(id, .Unspecified)
+}
+
+priv fn report(mut b: Builder, t: cel.syntax.Tree, place: Place, move message: str) -> u64 {
+    let e = unspecified(mut b, t, place)
+    let id = b.ast.exprs[e].id
+    let at = location(b, id)
+    b.issues.add(id, at, move message)
+    e
+}
+
+/// Reports a problem with expanding the macro `call`, in its place.
+priv fn report_macro(mut b: Builder, call: i64, at: cel.ast.Location, move message: str) -> u64 {
+    delete_id(mut b, call)
+    let start = offset_of(b, at)
+    let id = range_id(mut b, cel.ast.Range { start, stop: start })
+    b.issues.add(id, at, move message)
+    b.ast.add(id, .Unspecified)
+}
+
+priv fn offset_of(b: Builder, at: cel.ast.Location) -> i64 {
+    if at.line == 1 { return at.column }
+    if at.line < 1 || at.line > b.line_starts.len().to_i64() { return -1 }
+    b.line_starts[(at.line - 2).to_u64()].to_i64() + at.column
+}
+
+// ---------------------------------------------------------------------------
+// Expressions
+
+/// Follows a node through the rules that add nothing to it.
+priv fn unnest(t: cel.syntax.Tree, node: i64) -> i64 {
+    let at = node
+    while at >= 0 {
+        let n = t.nodes[at.to_u64()]
+        let next = match n.rule {
+            1 => if n.op >= 0 { return at } else { first(n.parts) }
+            2 | 3 => if !n.ops.is_empty() { return at } else { first(n.parts) }
+            4 => if n.op >= 0 { return at } else { t.child(at.to_u64(), cel.syntax.RULE_CALC, 0) }
+            5 => if n.op >= 0 { return at } else { t.child(at.to_u64(), cel.syntax.RULE_UNARY, 0) }
+            _ => match n.form {
+                .MemberExpr => t.child(at.to_u64(), cel.syntax.RULE_MEMBER, 0)
+                .PrimaryExpr => t.child(at.to_u64(), cel.syntax.RULE_PRIMARY, 0)
+                .Nested => n.inner
+                .ConstantLiteral => t.child(at.to_u64(), cel.syntax.RULE_LITERAL, 0)
+                _ => return at
+            }
+        }
+        at = next
+    }
+    at
+}
+
+priv fn first(parts: Vec<u64>) -> i64 { if parts.is_empty() { cel.syntax.NONE } else { parts[0].to_i64() } }
+
+priv fn part(parts: Vec<u64>, i: u64) -> i64 { if i < parts.len() { parts[i].to_i64() } else { cel.syntax.NONE } }
+
+priv fn visit(mut b: Builder, t: cel.syntax.Tree, node: i64) -> u64 fails { TooDeep } {
+    let at = unnest(t, node)
+    if at < 0 { return unknown(mut b, t, "<<nil>>") }
+    let i = at.to_u64()
+    let n = t.nodes[i]
+    let nests = match n.form {
+        .Select | .MemberCall | .Index => true
+        _ => n.rule == 1 || n.rule == 4 || n.rule == 5
+    }
+    if nests {
+        b.depth += 1
+        if b.depth > b.options.max_depth { fail TooDeep {} }
+    }
+    let e = match n.form {
+        .Select => select(mut b, t, i)?
+        .MemberCall => member_call(mut b, t, i)?
+        .Index => index(mut b, t, i)?
+        .LogicalNot => prefix(mut b, t, i, cel.ast.LOGICAL_NOT)?
+        .Negate => prefix(mut b, t, i, cel.ast.NEGATE)?
+        .Ident => ident(mut b, t, i)
+        .GlobalCall => global_call(mut b, t, i)?
+        .CreateList => create_list(mut b, t, i)?
+        .CreateMap => create_map(mut b, t, i)?
+        .CreateMessage => create_message(mut b, t, i)?
+        .Int => int(mut b, t, i)
+        .Uint => uint(mut b, t, i)
+        .Double => double(mut b, t, i)
+        .Text => text_literal(mut b, t, i)
+        .Bytes => bytes_literal(mut b, t, i)
+        .True => literal(mut b, t, i, .Bool(true))
+        .False => literal(mut b, t, i, .Bool(false))
+        .Null => literal(mut b, t, i, .Null)
+        _ => match n.rule {
+            1 => conditional(mut b, t, i)?
+            2 => logic(mut b, t, i, cel.ast.LOGICAL_OR)?
+            3 => logic(mut b, t, i, cel.ast.LOGICAL_AND)?
+            4 | 5 => binary(mut b, t, i)?
+            6 => literal(mut b, t, i, .Text("<<error>>"))
+            _ => unknown(mut b, t, "<<node>>")
+        }
+    }
+    if nests { b.depth -= 1 }
+    e
+}
+
+/// Stands in for text that did not parse, which is an error of its own only if
+/// nothing has been said about it.
+priv fn unknown(mut b: Builder, t: cel.syntax.Tree, what: str) -> u64 {
+    if b.issues.list.is_empty() { return report(mut b, t, .Nowhere, "unknown parse element encountered: $what") }
+    unspecified(mut b, t, .Nowhere)
+}
+
+priv fn conditional(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 fails { TooDeep } {
+    let n = t.nodes[i]
+    let chosen_by = visit(mut b, t, first(n.parts))?
+    let op = new_id(mut b, t, .Tok(n.op))
+    let yes = visit(mut b, t, part(n.parts, 1))?
+    let no = visit(mut b, t, part(n.parts, 2))?
+    call_or_macro(mut b, op, cel.ast.CONDITIONAL, .None, [chosen_by, yes, no])
+}
+
+priv fn logic(mut b: Builder, t: cel.syntax.Tree, i: u64, function: str) -> u64 fails { TooDeep } {
+    let n = t.nodes[i]
+    let terms: Vec<u64> = [visit(mut b, t, first(n.parts))?]
+    let ops: Vec<i64> = []
+    for k in 0..n.ops.len() {
+        if k + 1 >= n.parts.len() {
+            let sign = if function == cel.ast.LOGICAL_OR { "||" } else { "&&" }
+            return report(mut b, t, .Node(i), "unexpected character, wanted '$sign'")
+        }
+        terms.push(visit(mut b, t, n.parts[k + 1].to_i64())?)
+        ops.push(new_id(mut b, t, .Tok(n.ops[k].to_i64())))
+    }
+    if b.options.variadic_logic { return b.ast.add(ops[0], .Call { target: .None, function: function.clone(), args: terms }) }
+    balance(mut b, function, terms, ops, 0, ops.len() - 1)
+}
+
+/// Joins `terms` from operator `lo` to `hi` in a tree of even depth.
+priv fn balance(mut b: Builder, function: str, terms: Vec<u64>, ops: Vec<i64>, lo: u64, hi: u64) -> u64 {
+    let mid = (lo + hi + 1) / 2
+    let left = if mid == lo { terms[mid] } else { balance(mut b, function, terms, ops, lo, mid - 1) }
+    let right = if mid == hi { terms[mid + 1] } else { balance(mut b, function, terms, ops, mid + 1, hi) }
+    b.ast.add(ops[mid], .Call { target: .None, function: function.clone(), args: [left, right] })
+}
+
+priv fn operator(text: str) -> Option<str> {
+    .Some(match text {
+        "+" => cel.ast.ADD.clone()
+        "/" => cel.ast.DIVIDE.clone()
+        "==" => cel.ast.EQUALS.clone()
+        ">" => cel.ast.GREATER.clone()
+        ">=" => cel.ast.GREATER_EQUALS.clone()
+        "in" => cel.ast.IN.clone()
+        "<" => cel.ast.LESS.clone()
+        "<=" => cel.ast.LESS_EQUALS.clone()
+        "%" => cel.ast.MODULO.clone()
+        "*" => cel.ast.MULTIPLY.clone()
+        "!=" => cel.ast.NOT_EQUALS.clone()
+        "-" => cel.ast.SUBTRACT.clone()
+        _ => return .None
+    })
+}
+
+priv fn binary(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 fails { TooDeep } {
+    let n = t.nodes[i]
+    let .Some(function) = operator(t.text(n.op.to_u64())) else { return report(mut b, t, .Node(i), "operator not found") }
+    let left = visit(mut b, t, t.child(i, n.rule, 0))?
+    let op = new_id(mut b, t, .Tok(n.op))
+    let right = visit(mut b, t, t.child(i, n.rule, 1))?
+    call_or_macro(mut b, op, function, .None, [left, right])
+}
+
+priv fn prefix(mut b: Builder, t: cel.syntax.Tree, i: u64, function: str) -> u64 fails { TooDeep } {
+    let n = t.nodes[i]
+    let operand = t.child(i, cel.syntax.RULE_MEMBER, 0)
+    if n.ops.len() % 2 == 0 { return visit(mut b, t, operand)? }
+    let op = new_id(mut b, t, .Tok(n.ops[0].to_i64()))
+    let target = visit(mut b, t, operand)?
+    call_or_macro(mut b, op, function, .None, [target])
+}
+
+/// The name in an `escapeIdent` node, or why it has none.
+priv fn field_name(t: cel.syntax.Tree, node: i64) -> Result<str, str> {
+    if node < 0 { return .Err("unsupported ident kind") }
+    let n = t.nodes[node.to_u64()]
+    if n.id < 0 { return .Err("unsupported ident kind") }
+    let text = t.text(n.id.to_u64())
+    if n.form == .SimpleIdent { return .Ok(text) }
+    if text.len() <= 2 { return .Err("invalid escaped identifier: underflow") }
+    .Ok(text[1..text.len() - 1].clone())
+}
+
+priv fn select(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 fails { TooDeep } {
+    let n = t.nodes[i]
+    let operand = visit(mut b, t, t.child(i, cel.syntax.RULE_MEMBER, 0))?
+    if n.id < 0 || n.op < 0 { return unspecified(mut b, t, .Node(i)) }
+    let field: str = ""
+    match field_name(t, n.id) {
+        .Ok(name) => { field = name }
+        .Err(why) => { let _ = report(mut b, t, .Node(n.id.to_u64()), why) }
+    }
+    if n.opt >= 0 {
+        if !b.options.optional_syntax { return report(mut b, t, .Tok(n.op), "unsupported syntax '.?'") }
+        let name = literal(mut b, t, n.id.to_u64(), .Text(field))
+        let id = new_id(mut b, t, .Tok(n.op))
+        return b.ast.add(id, .Call { target: .None, function: cel.ast.OPT_SELECT.clone(), args: [operand, name] })
+    }
+    let id = new_id(mut b, t, .Tok(n.op))
+    b.ast.add(id, .Select { operand, field, test_only: false })
+}
+
+priv fn arguments(mut b: Builder, t: cel.syntax.Tree, list: i64) -> Vec<u64> fails { TooDeep } {
+    let out: Vec<u64> = []
+    if list < 0 { return out }
+    for e in t.nodes[list.to_u64()].parts { out.push(visit(mut b, t, e.to_i64())?) }
+    out
+}
+
+priv fn member_call(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 fails { TooDeep } {
+    let n = t.nodes[i]
+    let target = visit(mut b, t, t.child(i, cel.syntax.RULE_MEMBER, 0))?
+    if n.id < 0 { return unspecified(mut b, t, .Node(i)) }
+    let op = new_id(mut b, t, .Tok(n.op))
+    let args = arguments(mut b, t, n.inner)?
+    call_or_macro(mut b, op, t.text(n.id.to_u64()), .Some(target), args)
+}
+
+priv fn index(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 fails { TooDeep } {
+    let n = t.nodes[i]
+    let target = visit(mut b, t, t.child(i, cel.syntax.RULE_MEMBER, 0))?
+    if n.op < 0 { return unspecified(mut b, t, .Node(i)) }
+    let op = new_id(mut b, t, .Tok(n.op))
+    let key = visit(mut b, t, n.inner)?
+    if n.opt >= 0 && !b.options.optional_syntax { return report(mut b, t, .Tok(n.op), "unsupported syntax '[?'") }
+    call_or_macro(mut b, op, if n.opt >= 0 { cel.ast.OPT_INDEX } else { cel.ast.INDEX }, .None, [target, key])
+}
+
+priv fn create_message(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 fails { TooDeep } {
+    let n = t.nodes[i]
+    let type_name: str = if n.dot >= 0 { "." } else { "" }
+    for k in 0..n.parts.len() {
+        if k > 0 { type_name.push(".") }
+        type_name.push(t.text(n.parts[k]))
+    }
+    let id = new_id(mut b, t, .Tok(n.op))
+    let fields: Vec<cel.ast.Field> = []
+    if n.inner >= 0 {
+        let list = t.nodes[n.inner.to_u64()]
+        for k in 0..list.parts.len() {
+            if k >= list.ops.len() || k >= list.values.len() {
+                fields = []
+                break
+            }
+            let field = new_id(mut b, t, .Tok(list.ops[k].to_i64()))
+            let name_node = t.nodes[list.parts[k]]
+            let optional = name_node.opt >= 0
+            if optional && !b.options.optional_syntax {
+                let _ = report(mut b, t, .Node(list.parts[k]), "unsupported syntax '?'")
+                continue
+            }
+            match field_name(t, t.child(list.parts[k], cel.syntax.RULE_ESCAPE_IDENT, 0)) {
+                .Ok(name) => {
+                    let value = visit(mut b, t, list.values[k].to_i64())?
+                    fields.push(cel.ast.Field { id: field, name, value, optional })
+                }
+                .Err(why) => { let _ = report(mut b, t, .Node(n.inner.to_u64()), why) }
+            }
+        }
+    }
+    b.ast.add(id, .Struct { type_name, fields })
+}
+
+priv fn is_reserved(name: str) -> bool {
+    for word in RESERVED {
+        if word == name { return true }
+    }
+    false
+}
+
+priv fn ident(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 {
+    let n = t.nodes[i]
+    if n.id < 0 { return unspecified(mut b, t, .Node(i)) }
+    let name = t.text(n.id.to_u64())
+    if is_reserved(name) { return report(mut b, t, .Node(i), "reserved identifier: $name") }
+    let id = new_id(mut b, t, .Tok(n.id))
+    b.ast.add(id, .Ident(if n.dot >= 0 { ".$name" } else { name }))
+}
+
+priv fn global_call(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 fails { TooDeep } {
+    let n = t.nodes[i]
+    if n.id < 0 { return unspecified(mut b, t, .Node(i)) }
+    let name = t.text(n.id.to_u64())
+    if is_reserved(name) { return report(mut b, t, .Node(i), "reserved identifier: $name") }
+    let op = new_id(mut b, t, .Tok(n.op))
+    let args = arguments(mut b, t, n.inner)?
+    call_or_macro(mut b, op, if n.dot >= 0 { ".$name" } else { name }, .None, args)
+}
+
+priv fn create_list(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 fails { TooDeep } {
+    let n = t.nodes[i]
+    let id = new_id(mut b, t, .Tok(n.op))
+    let elements: Vec<u64> = []
+    let optional: Vec<u64> = []
+    if n.inner >= 0 {
+        let parts = t.nodes[n.inner.to_u64()].parts
+        for k in 0..parts.len() {
+            let element = t.nodes[parts[k]]
+            elements.push(visit(mut b, t, element.inner)?)
+            if element.opt < 0 { continue }
+            if b.options.optional_syntax {
+                optional.push(k)
+            } else {
+                let _ = report(mut b, t, .Tok(element.opt), "unsupported syntax '?'")
+            }
+        }
+    }
+    b.ast.add(id, .List { elements, optional })
+}
+
+priv fn create_map(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 fails { TooDeep } {
+    let n = t.nodes[i]
+    let id = new_id(mut b, t, .Tok(n.op))
+    let entries: Vec<cel.ast.MapEntry> = []
+    if n.inner >= 0 {
+        let list = t.nodes[n.inner.to_u64()]
+        for k in 0..list.ops.len() {
+            let entry = new_id(mut b, t, .Tok(list.ops[k].to_i64()))
+            if k >= list.parts.len() || k >= list.values.len() {
+                entries = []
+                break
+            }
+            let key_node = t.nodes[list.parts[k]]
+            let optional = key_node.opt >= 0
+            if optional && !b.options.optional_syntax {
+                let _ = report(mut b, t, .Node(list.parts[k]), "unsupported syntax '?'")
+                continue
+            }
+            let key = visit(mut b, t, key_node.inner)?
+            let value = visit(mut b, t, list.values[k].to_i64())?
+            entries.push(cel.ast.MapEntry { id: entry, key, value, optional })
+        }
+    }
+    b.ast.add(id, .MapLiteral(entries))
+}
+
+// ---------------------------------------------------------------------------
+// Literals
+
+priv fn literal(mut b: Builder, t: cel.syntax.Tree, i: u64, move value: cel.ast.Constant) -> u64 {
+    let id = new_id(mut b, t, .Node(i))
+    b.ast.add(id, .Literal(value))
+}
+
+priv fn int(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 {
+    let n = t.nodes[i]
+    let digits = t.text(n.id.to_u64())
+    let radix: u8 = 10
+    if digits.starts_with("0x") {
+        radix = 16
+        digits = digits[2..].clone()
+    }
+    if n.sign >= 0 { digits = "-$digits" }
+    let value = std.num.parse_i64_radix(digits, radix) catch { _ => return report(mut b, t, .Node(i), "invalid int literal") }
+    literal(mut b, t, i, .Int(value))
+}
+
+priv fn uint(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 {
+    let text = t.text(t.nodes[i].id.to_u64())
+    let digits = text[..text.len() - 1].clone()
+    let radix: u8 = 10
+    if digits.starts_with("0x") {
+        radix = 16
+        digits = digits[2..].clone()
+    }
+    let value = std.num.parse_u64_radix(digits, radix) catch { _ => return report(mut b, t, .Node(i), "invalid uint literal") }
+    literal(mut b, t, i, .Uint(value))
+}
+
+priv fn double(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 {
+    let n = t.nodes[i]
+    let digits = t.text(n.id.to_u64())
+    if n.sign >= 0 { digits = "-$digits" }
+    let value = std.num.parse_f64(digits) ?? std.f64.INFINITY
+    if std.f64.is_infinite(value) { return report(mut b, t, .Node(i), "invalid double literal") }
+    literal(mut b, t, i, .Double(value))
+}
+
+priv fn text_literal(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 {
+    match unescape(t.text(t.nodes[i].id.to_u64()), false) {
+        .Ok(bytes) => literal(mut b, t, i, .Text(std.text.from_utf8_lossy(bytes)))
+        .Err(why) => {
+            let _ = report(mut b, t, .Node(i), why)
+            literal(mut b, t, i, .Text(""))
+        }
+    }
+}
+
+priv fn bytes_literal(mut b: Builder, t: cel.syntax.Tree, i: u64) -> u64 {
+    match unescape(t.text(t.nodes[i].id.to_u64())[1..], true) {
+        .Ok(bytes) => literal(mut b, t, i, .Bytes(bytes))
+        .Err(why) => {
+            let _ = report(mut b, t, .Node(i), why)
+            literal(mut b, t, i, .Bytes([]))
+        }
+    }
+}
+
+priv fn unhex(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u32() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u32() + 10) }
+    .None
+}
+
+const CANNOT_UNESCAPE: str = "unable to unescape string"
+
+/// The bytes a quoted literal stands for, or why it stands for none. In a bytes
+/// literal `\x` and octal escapes are bytes rather than code points.
+priv fn unescape(quoted: str, is_bytes: bool) -> Result<Vec<u8>, str> {
+    let text = quoted.replace("\r\n", "\n").replace("\r", "\n")
+    if text.len() < 2 { return .Err(CANNOT_UNESCAPE.clone()) }
+    let raw = text.starts_with("r") || text.starts_with("R")
+    if raw { text = text[1..].clone() }
+    let long = text.len() >= 6 && (text.starts_with("'''") || text.starts_with("\"\"\""))
+    let edge: u64 = if long { 3 } else { 1 }
+    unescape_body(text, edge, text.len() - edge, raw, is_bytes)
+}
+
+priv fn unescape_body(s: [u8], from: u64, end: u64, raw: bool, is_bytes: bool) -> Result<Vec<u8>, str> {
+    let out: Vec<u8> = []
+    let i = from
+    while i < end {
+        let c = s[i]
+        i += 1
+        if raw || c != '\\' {
+            out.push(c)
+            continue
+        }
+        if i >= end { return .Err("unable to unescape string, found '\\' as last character") }
+        let e = s[i]
+        i += 1
+        let simple: u8 = match e {
+            'a' => 7
+            'b' => 8
+            'f' => 12
+            'n' => 10
+            'r' => 13
+            't' => 9
+            'v' => 11
+            '\\' | '\'' | '"' | '`' | '?' => e
+            _ => 0
+        }
+        if simple != 0 {
+            out.push(simple)
+            continue
+        }
+        let value: u32 = 0
+        if e == 'x' || e == 'X' || e == 'u' || e == 'U' {
+            let digits: u64 = if e == 'u' { 4 } else if e == 'U' { 8 } else { 2 }
+            if (is_bytes && digits != 2) || end - i < digits { return .Err(CANNOT_UNESCAPE.clone()) }
+            // Eight digits can say more than a code point can be.
+            let wide: u64 = 0
+            for _ in 0..digits {
+                let .Some(d) = unhex(s[i]) else { return .Err(CANNOT_UNESCAPE.clone()) }
+                wide = wide * 16 + d.to_u64()
+                i += 1
+            }
+            if wide > 0x10FFFF { return .Err("invalid unicode code point") }
+            value = wide.to_u32()
+        } else if e >= '0' && e <= '3' {
+            if end - i < 2 { return .Err("unable to unescape octal sequence in string") }
+            value = (e - '0').to_u32()
+            for _ in 0..2u64 {
+                if s[i] < '0' || s[i] > '7' { return .Err("unable to unescape octal sequence in string") }
+                value = value * 8 + (s[i] - '0').to_u32()
+                i += 1
+            }
+        } else {
+            return .Err(CANNOT_UNESCAPE.clone())
+        }
+        if is_bytes {
+            out.push(value.to_u8())
+        } else {
+            if value >= 0xD800 && value < 0xE000 { return .Err("invalid unicode code point") }
+            let _ = out.push_scalar(value)
+        }
+    }
+    .Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Macros
+
+/// Why a macro did not expand: it does not apply to this call, or the
+/// expression `id` in it is wrong.
+enum Refusal {
+    NotThis
+    Wrong { id: i64, message: str }
+}
+
+priv fn call_or_macro(mut b: Builder, id: i64, function: str, target: Option<u64>, move args: Vec<u64>) -> u64 {
+    let member = target is .Some(_)
+    let found = b.options.macros.lookup(MacroKey { name: function.clone(), args: args.len().to_i64(), member })
+    if found is .None { found = b.options.macros.lookup(MacroKey { name: function.clone(), args: -1, member }) }
+    let .Some(m) = found else { return b.ast.add(id, .Call { target, function: function.clone(), args }) }
+    let too_many = "expression count exceeds limit of ${b.options.max_nodes} while expanding macro '$function'"
+    let at = location(b, id)
+    if b.next_id - 1 > b.options.max_nodes.to_i64() { return report_macro(mut b, id, at, too_many) }
+    let expanded = expand(mut b, id, m, target ?? 0, args)
+    if b.next_id - 1 > b.options.max_nodes.to_i64() { return report_macro(mut b, id, at, too_many) }
+    match expanded {
+        .Ok(e) => {
+            record_macro(mut b, b.ast.exprs[e].id, function, target, args)
+            delete_id(mut b, id)
+            e
+        }
+        .Err(.NotThis) => b.ast.add(id, .Call { target, function: function.clone(), args })
+        .Err(.Wrong { id: wrong, message }) => {
+            let where_wrong = location(b, wrong)
+            report_macro(mut b, id, where_wrong, message)
+        }
+    }
+}
+
+/// Keeps the call a macro was written as, with the macros inside it left out.
+priv fn record_macro(mut b: Builder, id: i64, function: str, target: Option<u64>, args: Vec<u64>) {
+    let written: Vec<u64> = []
+    for a in args { written.push(as_written(mut b, a)) }
+    let on: Option<u64> = .None
+    if target is .Some(e) { on = .Some(as_written(mut b, e)) }
+    let call = b.ast.add(0, .Call { target: on, function: function.clone(), args: written })
+    b.ast.macro_calls.insert(id, call)
+}
+
+priv fn as_written(mut b: Builder, e: u64) -> u64 {
+    let id = b.ast.exprs[e].id
+    if b.ast.macro_calls.contains(id) { return b.ast.add(id, .Unspecified) }
+    match b.ast.exprs[e].kind.clone() {
+        .Call { target, function, args } => {
+            let written: Vec<u64> = []
+            for a in args { written.push(as_written(mut b, a)) }
+            let on: Option<u64> = .None
+            if target is .Some(o) { on = .Some(as_written(mut b, o)) }
+            b.ast.add(id, .Call { target: on, function, args: written })
+        }
+        .List { elements, optional } => {
+            let written: Vec<u64> = []
+            for x in elements { written.push(as_written(mut b, x)) }
+            b.ast.add(id, .List { elements: written, optional })
+        }
+        _ => e
+    }
+}
+
+/// Adds an expression a macro makes, which is written where the macro is.
+priv fn make(mut b: Builder, at: i64, move kind: cel.ast.Kind) -> u64 {
+    let start: i64 = if b.ast.ranges.lookup(at) is .Some(r) { r.start } else { -1 }
+    let id = range_id(mut b, cel.ast.Range { start, stop: start })
+    b.ast.add(id, move kind)
+}
+
+priv fn make_ident(mut b: Builder, at: i64, name: str) -> u64 { make(mut b, at, .Ident(name.clone())) }
+
+priv fn make_accu(mut b: Builder, at: i64) -> u64 {
+    make(mut b, at, .Ident(ACCUMULATOR.clone()))
+}
+
+priv fn make_bool(mut b: Builder, at: i64, value: bool) -> u64 { make(mut b, at, .Literal(.Bool(value))) }
+
+priv fn make_int(mut b: Builder, at: i64, value: i64) -> u64 { make(mut b, at, .Literal(.Int(value))) }
+
+priv fn make_list(mut b: Builder, at: i64, move elements: Vec<u64>) -> u64 { make(mut b, at, .List { elements, optional: [] }) }
+
+priv fn make_call(mut b: Builder, at: i64, function: str, move args: Vec<u64>) -> u64 {
+    make(mut b, at, .Call { target: .None, function: function.clone(), args })
+}
+
+priv fn make_method(mut b: Builder, at: i64, function: str, target: u64, move args: Vec<u64>) -> u64 {
+    make(mut b, at, .Call { target: .Some(target), function: function.clone(), args })
+}
+
+/// Copies an expression under new ids.
+priv fn copy_expr(mut b: Builder, at: i64, e: u64) -> u64 {
+    let old = b.ast.exprs[e].id
+    let range = b.ast.ranges.lookup(old) ?? cel.ast.Range { start: 0, stop: 0 }
+    let id = range_id(mut b, range)
+    let kind: cel.ast.Kind = match b.ast.exprs[e].kind.clone() {
+        .Select { operand, field, test_only } => .Select { operand: copy_expr(mut b, at, operand), field, test_only }
+        .Call { target, function, args } => {
+            let copied: Vec<u64> = []
+            for a in args { copied.push(copy_expr(mut b, at, a)) }
+            let on: Option<u64> = .None
+            if target is .Some(o) { on = .Some(copy_expr(mut b, at, o)) }
+            .Call { target: on, function, args: copied }
+        }
+        .List { elements, optional } => {
+            let copied: Vec<u64> = []
+            for x in elements { copied.push(copy_expr(mut b, at, x)) }
+            .List { elements: copied, optional }
+        }
+        .MapLiteral(entries) => {
+            let copied: Vec<cel.ast.MapEntry> = []
+            for x in entries {
+                let entry = make_entry_id(mut b, at)
+                let key = copy_expr(mut b, at, x.key)
+                let value = copy_expr(mut b, at, x.value)
+                copied.push(cel.ast.MapEntry { id: entry, key, value, optional: x.optional })
+            }
+            .MapLiteral(copied)
+        }
+        .Struct { type_name, fields } => {
+            let copied: Vec<cel.ast.Field> = []
+            for x in fields {
+                let field = make_entry_id(mut b, at)
+                let value = copy_expr(mut b, at, x.value)
+                copied.push(cel.ast.Field { id: field, name: x.name.clone(), value, optional: x.optional })
+            }
+            .Struct { type_name, fields: copied }
+        }
+        .Fold(f) => {
+            let range = copy_expr(mut b, at, f.range)
+            let init = copy_expr(mut b, at, f.init)
+            let condition = copy_expr(mut b, at, f.condition)
+            let step = copy_expr(mut b, at, f.step)
+            let result = copy_expr(mut b, at, f.result)
+            .Fold(cel.ast.Fold { range, init, condition, step, result, ..f })
+        }
+        other => other
+    }
+    b.ast.add(id, kind)
+}
+
+priv fn make_entry_id(mut b: Builder, at: i64) -> i64 {
+    let start: i64 = if b.ast.ranges.lookup(at) is .Some(r) { r.start } else { -1 }
+    range_id(mut b, cel.ast.Range { start, stop: start })
+}
+
+priv fn ident_name(b: Builder, e: u64) -> Option<str> {
+    if b.ast.exprs[e].kind is .Ident(name) { .Some(name.clone()) } else { .None }
+}
+
+priv fn wrong(b: Builder, e: u64, message: str) -> Refusal { .Wrong { id: b.ast.exprs[e].id, message: message.clone() } }
+
+const OVERWRITES: str = "iteration variable overwrites accumulator variable"
+
+/// The loop variable an argument names.
+priv fn loop_var(b: Builder, e: u64, message: str) -> Result<str, Refusal> {
+    let .Some(name) = ident_name(b, e) else { return .Err(wrong(b, e, message)) }
+    if name == ACCUMULATOR || name == OLD_ACCUMULATOR { return .Err(wrong(b, e, OVERWRITES)) }
+    .Ok(name)
+}
+
+/// The two loop variables of a macro that has them.
+priv fn loop_vars(b: Builder, args: Vec<u64>) -> Result<(str, str), Refusal> {
+    let .Some(one) = ident_name(b, args[0]) else { return .Err(wrong(b, args[0], "argument must be a simple name")) }
+    let .Some(two) = ident_name(b, args[1]) else { return .Err(wrong(b, args[1], "argument must be a simple name")) }
+    if one == two { return .Err(wrong(b, args[1], "duplicate variable name: $one")) }
+    if one == ACCUMULATOR || one == OLD_ACCUMULATOR { return .Err(wrong(b, args[0], OVERWRITES)) }
+    if two == ACCUMULATOR || two == OLD_ACCUMULATOR { return .Err(wrong(b, args[1], OVERWRITES)) }
+    .Ok((one, two))
+}
+
+priv fn on_namespace(b: Builder, target: u64, name: str) -> bool { b.ast.exprs[target].kind is .Ident(n) && n == name }
+
+/// The parts of a loop over `range` that a macro differs in.
+priv fn make_fold(mut b: Builder, at: i64, range: u64, vars: (str, str), init: u64, condition: u64, step: u64, result: u64) -> u64 {
+    let accu = ACCUMULATOR.clone()
+    make(mut b, at, .Fold(cel.ast.Fold { range, var: vars.0.clone(), var2: vars.1.clone(), accu, init, condition, step, result }))
+}
+
+/// Gives `value` a name in `result`, by a loop that never runs.
+priv fn make_binding(mut b: Builder, at: i64, name: str, unused: str, range: u64, value: u64, result: u64, step: Option<u64>) -> u64 {
+    let condition = make_bool(mut b, at, false)
+    let same = step ?? make_ident(mut b, at, name)
+    make(mut b, at, .Fold(cel.ast.Fold {
+        range, var: unused.clone(), var2: "", accu: name.clone(), init: value, condition, step: same, result
+    }))
+}
+
+priv fn expand(mut b: Builder, at: i64, m: Macro, target: u64, args: Vec<u64>) -> Result<u64, Refusal> {
+    match m {
+        .Has => {
+            if b.ast.exprs[args[0]].kind.clone() is .Select { operand, field, .. } {
+                return .Ok(make(mut b, at, .Select { operand, field, test_only: true }))
+            }
+            .Err(wrong(b, args[0], "invalid argument to has() macro"))
+        }
+        .All | .Exists | .ExistsOne => {
+            let var = loop_var(b, args[0], "argument must be a simple name")?
+            .Ok(quantifier(mut b, at, m, target, (var, ""), args[1]))
+        }
+        .All2 => {
+            let vars = loop_vars(b, args)?
+            .Ok(quantifier(mut b, at, .All, target, vars, args[2]))
+        }
+        .Exists2 => {
+            let vars = loop_vars(b, args)?
+            .Ok(quantifier(mut b, at, .Exists, target, vars, args[2]))
+        }
+        .ExistsOne2 => {
+            let vars = loop_vars(b, args)?
+            .Ok(quantifier(mut b, at, .ExistsOne, target, vars, args[2]))
+        }
+        .MapTo => map_macro(mut b, at, target, args)
+        .Filter => {
+            let var = loop_var(b, args[0], "argument is not an identifier")?
+            let init = make_list(mut b, at, [])
+            let condition = make_bool(mut b, at, true)
+            let accu = make_accu(mut b, at)
+            let kept = make_list(mut b, at, [args[0]])
+            let grown = make_call(mut b, at, cel.ast.ADD, [accu, kept])
+            let same = make_accu(mut b, at)
+            let step = make_call(mut b, at, cel.ast.CONDITIONAL, [args[1], grown, same])
+            let result = make_accu(mut b, at)
+            .Ok(make_fold(mut b, at, target, (var, ""), init, condition, step, result))
+        }
+        .TransformList | .TransformMap | .TransformMapEntry => transform(mut b, at, m, target, args)
+        .Bind => {
+            if !on_namespace(b, target, "cel") { return .Err(.NotThis) }
+            let .Some(name) = ident_name(b, args[0]) else {
+                return .Err(wrong(b, args[0], "cel.bind() variable names must be simple identifiers"))
+            }
+            let range = make_list(mut b, at, [])
+            .Ok(make_binding(mut b, at, name, UNUSED, range, args[1], args[2], .None))
+        }
+        .OptMapOld | .OptMap => opt_map(mut b, at, "optMap()", m == .OptMapOld, true, target, args)
+        .OptFlatMapOld | .OptFlatMap => opt_map(mut b, at, "optFlatMap()", m == .OptFlatMapOld, false, target, args)
+        .Least => extremum(mut b, at, "math.least()", "math.@min", target, args)
+        .Greatest => extremum(mut b, at, "math.greatest()", "math.@max", target, args)
+        .GetExt | .HasExt => {
+            if !on_namespace(b, target, "proto") { return .Err(.NotThis) }
+            let field: Option<str> = if b.ast.exprs[args[1]].kind is .Select { .. } { qualified_name(b, args[1]) } else { .None }
+            let .Some(name) = field else { return .Err(wrong(b, args[1], "invalid extension field")) }
+            .Ok(make(mut b, at, .Select { operand: args[0], field: name, test_only: m == .HasExt }))
+        }
+        .SortBy => sort_by(mut b, at, target, args)
+    }
+}
+
+priv fn quantifier(mut b: Builder, at: i64, m: Macro, range: u64, vars: (str, str), predicate: u64) -> u64 {
+    if m == .All {
+        let init = make_bool(mut b, at, true)
+        let accu = make_accu(mut b, at)
+        let condition = make_call(mut b, at, cel.ast.NOT_STRICTLY_FALSE, [accu])
+        let so_far = make_accu(mut b, at)
+        let step = make_call(mut b, at, cel.ast.LOGICAL_AND, [so_far, predicate])
+        let result = make_accu(mut b, at)
+        return make_fold(mut b, at, range, vars, init, condition, step, result)
+    }
+    if m == .Exists {
+        let init = make_bool(mut b, at, false)
+        let accu = make_accu(mut b, at)
+        let not = make_call(mut b, at, cel.ast.LOGICAL_NOT, [accu])
+        let condition = make_call(mut b, at, cel.ast.NOT_STRICTLY_FALSE, [not])
+        let so_far = make_accu(mut b, at)
+        let step = make_call(mut b, at, cel.ast.LOGICAL_OR, [so_far, predicate])
+        let result = make_accu(mut b, at)
+        return make_fold(mut b, at, range, vars, init, condition, step, result)
+    }
+    let init = make_int(mut b, at, 0)
+    let condition = make_bool(mut b, at, true)
+    let accu = make_accu(mut b, at)
+    let one = make_int(mut b, at, 1)
+    let more = make_call(mut b, at, cel.ast.ADD, [accu, one])
+    let same = make_accu(mut b, at)
+    let step = make_call(mut b, at, cel.ast.CONDITIONAL, [predicate, more, same])
+    let count = make_accu(mut b, at)
+    let wanted = make_int(mut b, at, 1)
+    let result = make_call(mut b, at, cel.ast.EQUALS, [count, wanted])
+    make_fold(mut b, at, range, vars, init, condition, step, result)
+}
+
+priv fn map_macro(mut b: Builder, at: i64, target: u64, args: Vec<u64>) -> Result<u64, Refusal> {
+    let var = loop_var(b, args[0], "argument is not an identifier")?
+    let init = make_list(mut b, at, [])
+    let condition = make_bool(mut b, at, true)
+    let accu = make_accu(mut b, at)
+    let added = make_list(mut b, at, [args[args.len() - 1]])
+    let step = make_call(mut b, at, cel.ast.ADD, [accu, added])
+    if args.len() == 3 {
+        let same = make_accu(mut b, at)
+        step = make_call(mut b, at, cel.ast.CONDITIONAL, [args[1], step, same])
+    }
+    let result = make_accu(mut b, at)
+    .Ok(make_fold(mut b, at, target, (var, ""), init, condition, step, result))
+}
+
+priv fn transform(mut b: Builder, at: i64, m: Macro, target: u64, args: Vec<u64>) -> Result<u64, Refusal> {
+    let vars = loop_vars(b, args)?
+    let value = args[args.len() - 1]
+    let accu = make_accu(mut b, at)
+    let step = value
+    if m == .TransformList {
+        let added = make_list(mut b, at, [value])
+        step = make_call(mut b, at, cel.ast.ADD, [accu, added])
+    } else if m == .TransformMap {
+        let key = make_ident(mut b, at, vars.0)
+        step = make_call(mut b, at, "cel.@mapInsert", [accu, key, value])
+    } else {
+        step = make_call(mut b, at, "cel.@mapInsert", [accu, value])
+    }
+    if args.len() == 4 {
+        let same = make_accu(mut b, at)
+        step = make_call(mut b, at, cel.ast.CONDITIONAL, [args[2], step, same])
+    }
+    let init = if m == .TransformList { make_list(mut b, at, []) } else { make(mut b, at, .MapLiteral([])) }
+    let condition = make_bool(mut b, at, true)
+    let result = make_accu(mut b, at)
+    .Ok(make_fold(mut b, at, target, vars, init, condition, step, result))
+}
+
+priv fn opt_map(mut b: Builder, at: i64, name: str, old: bool, wraps: bool, target: u64, args: Vec<u64>) -> Result<u64, Refusal> {
+    let .Some(var) = ident_name(b, args[0]) else {
+        return .Err(wrong(b, args[0], "$name variable name must be a simple identifier"))
+    }
+    let binds = !old && !(b.ast.exprs[target].kind is .Ident(_))
+    let subject = if binds { make_ident(mut b, at, OPT_TARGET) } else { target }
+    let present = make_method(mut b, at, "hasValue", subject, [])
+    let range = make_list(mut b, at, [])
+    let again = copy_expr(mut b, at, subject)
+    let value = make_method(mut b, at, "value", again, [])
+    let mapped = make_binding(mut b, at, var, UNUSED, range, value, args[1], .None)
+    if wraps { mapped = make_call(mut b, at, "optional.of", [mapped]) }
+    let none = make_call(mut b, at, "optional.none", [])
+    let chosen = make_call(mut b, at, cel.ast.CONDITIONAL, [present, mapped, none])
+    if !binds { return .Ok(chosen) }
+    let outer = make_list(mut b, at, [])
+    .Ok(make_binding(mut b, at, OPT_TARGET, UNUSED, outer, target, chosen, .None))
+}
+
+/// Whether an expression could be a number, going by its syntax.
+priv fn may_be_number(b: Builder, e: u64) -> bool {
+    match b.ast.exprs[e].kind {
+        .Literal(c) => c is .Int(_) || c is .Uint(_) || c is .Double(_)
+        .List { .. } | .MapLiteral(_) | .Struct { .. } => false
+        _ => true
+    }
+}
+
+priv fn extremum(mut b: Builder, at: i64, name: str, function: str, target: u64, args: Vec<u64>) -> Result<u64, Refusal> {
+    if !on_namespace(b, target, "math") { return .Err(.NotThis) }
+    if args.is_empty() { return .Err(wrong(b, target, "$name requires at least one argument")) }
+    if args.len() == 1 {
+        let fits = may_be_number(b, args[0])
+        if b.ast.exprs[args[0]].kind is .List { elements, .. } {
+            fits = !elements.is_empty()
+            for e in elements {
+                if !may_be_number(b, e) { fits = false }
+            }
+        }
+        if !fits { return .Err(wrong(b, args[0], "$name invalid single argument value")) }
+        return .Ok(make_call(mut b, at, function, [args[0]]))
+    }
+    for a in args {
+        if !may_be_number(b, a) { return .Err(wrong(b, a, "$name simple literal arguments must be numeric")) }
+    }
+    if args.len() == 2 { return .Ok(make_call(mut b, at, function, args.clone())) }
+    let list = make_list(mut b, at, args.clone())
+    .Ok(make_call(mut b, at, function, [list]))
+}
+
+/// The dotted name an expression spells.
+priv fn qualified_name(b: Builder, e: u64) -> Option<str> {
+    match b.ast.exprs[e].kind {
+        .Ident(name) => .Some(name.clone())
+        .Select { operand, field, test_only } => {
+            if test_only { return .None }
+            let outer = qualified_name(b, operand)?
+            .Some("$outer.$field")
+        }
+        _ => .None
+    }
+}
+
+priv fn sort_by(mut b: Builder, at: i64, target: u64, args: Vec<u64>) -> Result<u64, Refusal> {
+    let input = make_ident(mut b, at, SORT_INPUT)
+    let sortable = match b.ast.exprs[target].kind {
+        .List { .. } | .Select { .. } | .Ident(_) | .Fold(_) | .Call { .. } => true
+        _ => false
+    }
+    if !sortable {
+        return .Err(wrong(b, target, "sortBy can only be applied to a list, identifier, comprehension, call or select expression"))
+    }
+    let range = copy_expr(mut b, at, input)
+    let keys = map_macro(mut b, at, range, args)?
+    let list = copy_expr(mut b, at, input)
+    let sorted = make_method(mut b, at, "@sortByAssociatedKeys", list, [keys])
+    let empty = make_list(mut b, at, [])
+    .Ok(make_binding(mut b, at, SORT_INPUT, "#unused", empty, target, sorted, .Some(input)))
+}

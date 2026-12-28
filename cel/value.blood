@@ -1,0 +1,317 @@
+namespace cel.value
+
+/// What an expression evaluates to. Lists, maps, messages and other compound
+/// values are places in a [Heap], which makes values cheap to copy.
+pub enum Value {
+    Null
+    Bool(bool)
+    Int(i64)
+    Uint(u64)
+    Double(f64)
+    Text(str)
+    Bytes(Vec<u8>)
+    /// Nanoseconds.
+    Duration(i64)
+    Timestamp(cel.instant.Instant)
+    Type(cel.types.Type)
+    List(u64)
+    Map(u64)
+    Message(u64)
+    Optional(Option<u64>)
+    Address(cel.network.Address)
+    Block(cel.network.Block)
+    /// A parsed JSON Web Token.
+    Token(u64)
+    /// Something that depends on a variable.
+    Unknown
+    /// A failure kept as a value, such as an element that cannot be read.
+    Error(Failed)
+}
+
+/// Why evaluation failed, and the expression that did if it is known.
+pub struct Failed {
+    pub message: str
+    pub node: i64 = 0
+}
+
+/// Evaluation that has no outcome, since it costs too much or would crash
+/// cel-go.
+pub struct Halt {}
+
+/// The entries of a map in the order they were added.
+pub struct Entries {
+    pub keys: Vec<Value> = []
+    pub values: Vec<Value> = []
+    /// Where each key is, by [identify].
+    pub places: Map<str, u64>
+}
+
+/// The value of a field of a message. Messages it holds are always kept as
+/// messages, even those that expressions see as something else.
+pub struct Slot {
+    pub number: i32
+    pub value: Value
+}
+
+pub struct Message {
+    pub name: str
+    /// The fields that are set, in order of their numbers.
+    pub slots: Vec<Slot> = []
+}
+
+/// Where compound values are kept. They do not change once an expression can
+/// refer to them, apart from the accumulator of a loop.
+pub struct Heap {
+    pub lists: Vec<Vec<Value>> = []
+    pub maps: Vec<Entries> = []
+    pub messages: Vec<Message> = []
+    pub optionals: Vec<Value> = []
+    pub tokens: Vec<cel.token.Token> = []
+}
+
+pub const NO_OVERLOAD: str = "no such overload"
+
+pub fn failed(move message: str) -> Failed { Failed { message } }
+
+pub fn no_overload() -> Failed { Failed { message: NO_OVERLOAD.clone() } }
+
+pub fn Heap.list(mut h: Heap, move elements: Vec<Value>) -> Value {
+    h.lists.push(elements)
+    .List(h.lists.len() - 1)
+}
+
+pub fn Heap.map(mut h: Heap, move entries: Entries) -> Value {
+    h.maps.push(entries)
+    .Map(h.maps.len() - 1)
+}
+
+pub fn Heap.message(mut h: Heap, move m: Message) -> Value {
+    h.messages.push(m)
+    .Message(h.messages.len() - 1)
+}
+
+pub fn Heap.optional(mut h: Heap, move v: Value) -> Value {
+    h.optionals.push(v)
+    .Optional(.Some(h.optionals.len() - 1))
+}
+
+pub fn Heap.texts(mut h: Heap, texts: Vec<str>) -> Value {
+    let out: Vec<Value> = []
+    for t in texts { out.push(.Text(t.clone())) }
+    h.list(out)
+}
+
+pub fn Entries.new() -> Entries { Entries { places: Map.new() } }
+
+/// Names a key uniquely among those that are not equal to it. The number 1 is
+/// three keys, depending on its type, and NaN is none.
+priv fn identify(key: Value) -> Option<str> {
+    let name = match key {
+        .Null => "n"
+        .Bool(b) => "b$b"
+        .Int(n) => "i$n"
+        .Uint(n) => "u$n"
+        .Double(x) => {
+            if x.is_nan() { return .None }
+            if x == 0.0 { "d0" } else { "d${x.to_bits()}" }
+        }
+        .Text(s) => "s$s"
+        .Duration(n) => "t$n"
+        .Timestamp(t) => "T${t.second}.${t.nanos}.${t.offset}"
+        .Type(t) => "y${t.format()}"
+        .List(i) => "l$i"
+        .Map(i) => "m$i"
+        .Message(i) => "g$i"
+        .Optional(i) => match i {
+            .Some(i) => "o$i"
+            .None => "o"
+        }
+        .Address(a) => "a${a.format()}"
+        .Block(b) => "c${b.format()}"
+        .Token(i) => "j$i"
+        .Bytes(_) | .Unknown | .Error(_) => return .None
+    }
+    .Some(name)
+}
+
+/// Adds an entry, replacing one with the same key.
+pub fn Entries.set(mut m: Entries, move key: Value, move value: Value) fails { Halt } {
+    if key is .Bytes { fail Halt {} }
+    if identify(key) is .Some(name) {
+        if m.places.lookup(name) is .Some(i) {
+            m.values[i] = value
+            return
+        }
+        m.places.insert(name, m.keys.len())
+    }
+    m.keys.push(key)
+    m.values.push(value)
+}
+
+priv fn Entries.place(m: Entries, key: Value) -> Option<u64> { m.places.lookup(identify(key)?) }
+
+/// Finds an entry. A number finds any that is equal to it.
+pub fn Entries.find(m: Entries, key: Value) -> Option<u64> fails { Halt } {
+    if m.keys.is_empty() { return .None }
+    if key is .Bytes { fail Halt {} }
+    if m.place(key) is .Some(i) { return .Some(i) }
+    match key {
+        .Double(x) => {
+            if cel.number.to_int_exactly(x) is .Some(n) && m.place(.Int(n)) is .Some(i) { return .Some(i) }
+            if cel.number.to_uint_exactly(x) is .Some(n) { return m.place(.Uint(n)) }
+            .None
+        }
+        .Int(n) => if n >= 0 { m.place(.Uint(n.to_u64())) } else { .None }
+        .Uint(n) => if n <= cel.number.MAX_INT.to_u64() { m.place(.Int(n.to_i64())) } else { .None }
+        _ => .None
+    }
+}
+
+pub fn from_constant(c: cel.ast.Constant) -> Value {
+    match c {
+        .Null => .Null
+        .Bool(v) => .Bool(v)
+        .Int(v) => .Int(v)
+        .Uint(v) => .Uint(v)
+        .Double(v) => .Double(v)
+        .Text(v) => .Text(v.clone())
+        .Bytes(v) => .Bytes(v.clone())
+    }
+}
+
+/// The type of a value, whose parameters are all `dyn`.
+pub fn Heap.type_of(h: Heap, v: Value) -> cel.types.Type {
+    let dyn = cel.types.Type.of(.Dyn)
+    match v {
+        .Null => cel.types.Type.of(.Null)
+        .Bool(_) => cel.types.Type.of(.Bool)
+        .Int(_) => cel.types.Type.of(.Int)
+        .Uint(_) => cel.types.Type.of(.Uint)
+        .Double(_) => cel.types.Type.of(.Double)
+        .Text(_) => cel.types.Type.of(.Text)
+        .Bytes(_) => cel.types.Type.of(.Bytes)
+        .Duration(_) => cel.types.Type.of(.Duration)
+        .Timestamp(_) => cel.types.Type.of(.Timestamp)
+        .Type(_) => cel.types.Type.of(.Type)
+        .List(_) => cel.types.Type.list(dyn)
+        .Map(_) => cel.types.Type.map(dyn.clone(), dyn)
+        .Message(i) => cel.types.Type.message(h.messages[i].name)
+        .Optional(_) => cel.types.Type.optional(dyn)
+        .Address(_) => cel.types.Type.opaque("net.IP", [])
+        .Block(_) => cel.types.Type.opaque("net.CIDR", [])
+        .Token(_) => cel.types.Type.message("jwt.Token")
+        .Unknown => cel.types.Type.opaque("unknown", [])
+        .Error(_) => cel.types.Type.of(.Error)
+    }
+}
+
+pub fn Heap.type_name(h: Heap, v: Value) -> str { h.type_of(v).type_name() }
+
+/// Writes a type as cel-go prints one.
+pub fn show_type(t: cel.types.Type) -> str {
+    if t.kind == .Param { return "<${t.name}>" }
+    if t.params.is_empty() { return t.declared_name() }
+    let out = "${t.declared_name()}("
+    for i in 0..t.params.len() {
+        if i > 0 { out.push(", ") }
+        out.push(show_type(t.params[i]))
+    }
+    "$out)"
+}
+
+/// Writes a value as cel-go's error messages do.
+pub fn Heap.show(h: Heap, v: Value) -> str {
+    match v {
+        .Null => "0"
+        .Uint(n) => "$n"
+        .Double(x) => cel.number.format_short(x)
+        .Text(s) => s.clone()
+        .Bytes(b) => {
+            let out = "["
+            for i in 0..b.len() { out.push(if i > 0 { " ${b[i]}" } else { "${b[i]}" }) }
+            "$out]"
+        }
+        .Duration(n) => cel.instant.show_duration(n)
+        .Timestamp(t) => t.show()
+        .Type(t) => show_type(t)
+        .List(i) => {
+            let out = "["
+            for j in 0..h.lists[i].len() {
+                if j > 0 { out.push(", ") }
+                out.push(h.show(h.lists[i][j]))
+            }
+            "$out]"
+        }
+        .Map(i) => {
+            let out = "{"
+            for j in 0..h.maps[i].keys.len() {
+                if j > 0 { out.push(", ") }
+                out.push("${h.show(h.maps[i].keys[j])}: ${h.show(h.maps[i].values[j])}")
+            }
+            "$out}"
+        }
+        .Optional(i) => match i {
+            .Some(i) => "optional(${h.show(h.optionals[i])})"
+            .None => "optional.none()"
+        }
+        .Address(a) => a.format()
+        .Block(b) => b.format()
+        .Message(i) => h.messages[i].name.clone()
+        .Token(_) => "jwt.Token"
+        .Unknown => "unknown"
+        .Bool(b) => "$b"
+        .Int(n) => "$n"
+        .Error(e) => e.message.clone()
+    }
+}
+
+/// Whether a value is the zero one of its type.
+pub fn Heap.is_zero(h: Heap, v: Value) -> bool {
+    match v {
+        .Null => true
+        .Bool(b) => !b
+        .Int(n) => n == 0
+        .Uint(n) => n == 0
+        .Double(x) => x == 0.0
+        .Text(s) => s.is_empty()
+        .Bytes(b) => b.is_empty()
+        .Duration(n) => n == 0
+        .Timestamp(t) => t.second == cel.instant.MIN_SECOND && t.nanos == 0
+        .List(i) => h.lists[i].is_empty()
+        .Map(i) => h.maps[i].keys.is_empty()
+        .Message(i) => h.messages[i].slots.is_empty()
+        .Token(i) => {
+            for (_, v) in h.tokens[i].fields.entries() {
+                if !h.is_zero(v) { return false }
+            }
+            h.is_zero(h.tokens[i].claims)
+        }
+        _ => false
+    }
+}
+
+/// How many characters, bytes, elements or entries a value has.
+pub fn Heap.size(h: Heap, v: Value) -> Option<i64> {
+    let n = match v {
+        .Text(s) => s.char_count()
+        .Bytes(b) => b.len()
+        .List(i) => h.lists[i].len()
+        .Map(i) => h.maps[i].keys.len()
+        .Address(a) => if a.is_v4 { 4u64 } else { 16u64 }
+        .Block(b) => ((b.bits + 7) / 8).to_u64()
+        _ => return .None
+    }
+    .Some(n.to_i64())
+}
+
+/// Removes the entry of a key, if there is one.
+pub fn Entries.remove(mut m: Entries, key: Value) fails { Halt } {
+    let gone = m.place(key) ?? return
+    let old = m.clone()
+    m.keys = []
+    m.values = []
+    m.places = Map.new()
+    for i in 0..old.keys.len() {
+        if i != gone { m.set(old.keys[i].clone(), old.values[i].clone())? }
+    }
+}

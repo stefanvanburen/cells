@@ -1,0 +1,711 @@
+namespace cel.check
+
+/// What an identifier or call was resolved to.
+pub struct Reference {
+    /// The full name, for an identifier or a message construction.
+    pub name: str = ""
+    /// The overloads a call may be of.
+    pub overloads: Vec<str> = []
+    /// The value of a constant.
+    pub value: Option<cel.ast.Constant> = .None
+}
+
+/// An expression whose names are resolved, and what is known of it. The types
+/// and references are only complete if there are no issues.
+pub struct Checked {
+    pub ast: cel.ast.Ast
+    pub types: Map<i64, cel.types.Type>
+    pub references: Map<i64, Reference>
+    pub issues: cel.ast.Issues
+}
+
+struct Local {
+    name: str
+    type: cel.types.Type
+}
+
+struct Undo {
+    name: str
+    previous: Option<cel.types.Type>
+}
+
+/// What each type variable has been inferred to be.
+struct Mapping {
+    types: Map<str, cel.types.Type>
+    undo: Vec<Undo> = []
+}
+
+struct Checker {
+    ast: cel.ast.Ast
+    line_starts: Vec<u64>
+    types: Map<i64, cel.types.Type>
+    references: Map<i64, Reference>
+    issues: cel.ast.Issues
+    mapping: Mapping
+    /// The variables of the comprehensions being checked, innermost last.
+    scopes: Vec<Vec<Local>>
+    variables: u64
+    /// The names to suggest for ones that mean nothing, once asked for.
+    catalog: Option<cel.catalog.Catalog>
+}
+
+fn Mapping.find(m: Mapping, t: cel.types.Type) -> Option<cel.types.Type> {
+    if !t.params.is_empty() || m.types.is_empty() { return .None }
+    m.types.lookup(t.format())
+}
+
+fn Mapping.set(mut m: Mapping, t: cel.types.Type, move to: cel.types.Type) {
+    let name = t.format()
+    let previous = m.types.lookup(name)
+    m.undo.push(Undo { name: name.clone(), previous })
+    m.types.insert(name, to)
+}
+
+/// Forgets what an attempt inferred, if it failed.
+fn Mapping.settle(mut m: Mapping, kept: bool) -> bool {
+    let undo = std.mem.take(mut m.undo)
+    if !kept {
+        for i in 0..undo.len() {
+            let u = undo[undo.len() - 1 - i]
+            if u.previous is .Some(t) { m.types.insert(u.name.clone(), t.clone()) } else { m.types.remove(u.name) }
+        }
+    }
+    kept
+}
+
+/// Replaces the type variables in `t` with what they were inferred to be.
+/// `rest_dyn` says whether the ones nothing is known of become `dyn`.
+fn Mapping.apply(m: Mapping, t: cel.types.Type, rest_dyn: bool) -> cel.types.Type {
+    if m.find(t) is .Some(to) { return m.apply(to, rest_dyn) }
+    if rest_dyn && t.kind == .Param { return cel.types.Type.of(.Dyn) }
+    if t.params.is_empty() { return t.clone() }
+    let params: Vec<cel.types.Type> = []
+    for p in t.params { params.push(m.apply(p, rest_dyn)) }
+    cel.types.Type { kind: t.kind, name: t.name.clone(), params, nullable: false }
+}
+
+/// Whether `a` covers all that `b` does.
+fn covers(a: cel.types.Type, b: cel.types.Type) -> bool {
+    if a.is_dyn() || a.kind == .Param { return true }
+    if b.is_dyn() || b.kind == .Param || a.kind != b.kind { return false }
+    match a.kind {
+        .Opaque => {
+            if a.name != b.name || a.params.len() != b.params.len() { return false }
+            for i in 0..a.params.len() {
+                if !covers(a.params[i], b.params[i]) { return false }
+            }
+            true
+        }
+        .List => covers(a.params[0], b.params[0])
+        .Map => covers(a.params[0], b.params[0]) && covers(a.params[1], b.params[1])
+        .Type => {
+            if a.params.is_empty() || b.params.is_empty() { return a.params.is_empty() }
+            covers(a.params[0], b.params[0])
+        }
+        _ => a.is_exactly(b)
+    }
+}
+
+fn most_general(a: cel.types.Type, b: cel.types.Type) -> cel.types.Type {
+    if covers(a, b) { a.clone() } else { b.clone() }
+}
+
+fn has_param(t: cel.types.Type) -> bool {
+    if t.kind == .Param { return true }
+    for p in t.params {
+        if has_param(p) { return true }
+    }
+    false
+}
+
+/// Whether `t` can be inferred to be `within` without referring to itself.
+fn is_free_of(m: Mapping, t: cel.types.Type, within: cel.types.Type) -> bool {
+    if t.is_exactly(within) { return false }
+    if within.kind == .Param {
+        if m.find(within) is .Some(to) { return is_free_of(m, t, to) }
+        return true
+    }
+    for p in within.params {
+        if !is_free_of(m, t, p) { return false }
+    }
+    true
+}
+
+fn takes_null(t: cel.types.Type) -> bool {
+    match t.kind {
+        .Opaque | .Message | .Any | .Duration | .Timestamp => true
+        _ => t.accepts_null()
+    }
+}
+
+/// Tries to infer `variable` as `t`. The second result is whether it had been
+/// inferred before.
+fn infer(mut m: Mapping, t: cel.types.Type, variable: cel.types.Type) -> (bool, bool) {
+    if t.is_exactly(variable) { return (true, true) }
+    if m.find(variable) is .Some(have) {
+        if t.is_exactly(have) { return (true, true) }
+        if !assign(mut m, t, have) { return (false, true) }
+        let general = most_general(t, have)
+        if is_free_of(m, variable, general) { m.set(variable, general) }
+        return (true, true)
+    }
+    if !is_free_of(m, variable, t) { return (false, false) }
+    m.set(variable, t.clone())
+    (true, false)
+}
+
+/// Whether a value of type `a` can be used as one of type `b`, inferring the
+/// type variables in either.
+fn assign(mut m: Mapping, a: cel.types.Type, b: cel.types.Type) -> bool {
+    if b.kind == .Param {
+        let (valid, known) = infer(mut m, a, b)
+        if valid { return true }
+        if known { return false }
+    }
+    if a.kind == .Param {
+        let (valid, _) = infer(mut m, b, a)
+        return valid
+    }
+    if a.is_dyn_or_error() || b.is_dyn_or_error() { return true }
+    if a.kind == .Null { return takes_null(b) }
+    if b.kind == .Null { return takes_null(a) }
+    match a.kind {
+        .Type => {
+            if b.kind != .Type { return false }
+            if a.params.is_empty() || b.params.is_empty() { return b.params.is_empty() }
+            let from = a.params[0]
+            let to = b.params[0]
+            if has_param(from) || has_param(to) { assign(mut m, from, to) } else { true }
+        }
+        .Opaque | .List | .Map => a.kind == b.kind && a.name == b.name && assign_all(mut m, a.params, b.params)
+        _ => b.accepts(a)
+    }
+}
+
+fn assign_all(mut m: Mapping, a: Vec<cel.types.Type>, b: Vec<cel.types.Type>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !assign(mut m, a[i], b[i]) { return false }
+    }
+    true
+}
+
+fn Checker.is_assignable(mut c: Checker, a: cel.types.Type, b: cel.types.Type) -> bool {
+    let kept = assign(mut c.mapping, a, b)
+    c.mapping.settle(kept)
+}
+
+fn Checker.are_assignable(mut c: Checker, a: Vec<cel.types.Type>, b: Vec<cel.types.Type>) -> bool {
+    let kept = assign_all(mut c.mapping, a, b)
+    c.mapping.settle(kept)
+}
+
+fn Checker.new_variable(mut c: Checker) -> cel.types.Type {
+    let n = c.variables
+    c.variables += 1
+    cel.types.Type.param("_var$n")
+}
+
+fn Checker.report(mut c: Checker, id: i64, move message: str) {
+    let at = if c.ast.ranges.lookup(id) is .Some(r) { cel.ast.locate(c.line_starts, r.start) } else { cel.ast.NOWHERE }
+    c.issues.add(id, at, message)
+}
+
+fn Checker.mismatch(mut c: Checker, id: i64, expected: cel.types.Type, actual: cel.types.Type) {
+    c.report(id, "expected type '${expected.format()}' but found '${actual.format()}'")
+}
+
+fn Checker.suggestions(mut c: Checker, env: cel.env.Env, name: str) -> Vec<cel.catalog.Symbol> {
+    if c.catalog.is_none() { c.catalog = .Some(cel.catalog.build(env)) }
+    if c.catalog is .Some(k) { k.find(name) } else { [] }
+}
+
+fn Checker.undeclared(mut c: Checker, env: cel.env.Env, id: i64, name: str) {
+    let found = c.suggestions(env, name)
+    c.undeclared_with(env, id, name, found)
+}
+
+fn Checker.undeclared_with(mut c: Checker, env: cel.env.Env, id: i64, name: str, found: Vec<cel.catalog.Symbol>) {
+    let within = if env.container.is_empty() { "" } else { " (in container '${env.container}')" }
+    c.report(id, "undeclared reference to '$name'$within${cel.catalog.suggest(name, found)}")
+}
+
+fn Checker.type_of(c: Checker, e: u64) -> cel.types.Type {
+    c.types.lookup(c.ast.exprs[e].id) ?? cel.types.Type.of(.Error)
+}
+
+fn Checker.set_type(mut c: Checker, e: u64, move t: cel.types.Type) {
+    let id = c.ast.exprs[e].id
+    if c.types.lookup(id) is .Some(old) && !old.is_exactly(t) {
+        c.report(id, "incompatible type already exists for expression: ($id) old:${old.format()}, new:${t.format()}")
+        return
+    }
+    c.types.insert(id, t)
+}
+
+fn Checker.set_reference(mut c: Checker, e: u64, move r: Reference) { c.references.insert(c.ast.exprs[e].id, r) }
+
+fn Checker.find_local(c: Checker, name: str) -> Option<cel.types.Type> {
+    let bare = if name.starts_with(".") { name[1..name.len()].clone() } else { name.clone() }
+    for i in 0..c.scopes.len() {
+        for l in c.scopes[c.scopes.len() - 1 - i] {
+            if l.name == bare { return .Some(l.type.clone()) }
+        }
+    }
+    .None
+}
+
+/// Declares a variable of the innermost comprehension, unless it has one of
+/// that name.
+fn Checker.declare(mut c: Checker, name: str, move t: cel.types.Type) {
+    let last = c.scopes.len() - 1
+    for l in c.scopes[last] {
+        if l.name == name { return }
+    }
+    c.scopes[last].push(Local { name: name.clone(), type: t })
+}
+
+/// Finds what a possibly qualified name refers to. The name found starts with
+/// a dot if it would otherwise mean a comprehension's variable.
+fn Checker.resolve(c: Checker, env: cel.env.Env, qualifiers: Vec<str>) -> Option<cel.env.Resolved> {
+    let local = c.find_local(qualifiers[0])
+    if !qualifiers[0].starts_with(".") && local is .Some(t) {
+        if qualifiers.len() > 1 { return .None }
+        return .Some(cel.env.Resolved { name: qualifiers[0].clone(), type: t.clone() })
+    }
+    for name in env.candidates(join(qualifiers, qualifiers.len())) {
+        if env.find_global(name) is .Some(r) {
+            if local.is_some() { r.name = ".${r.name}" }
+            return .Some(r)
+        }
+    }
+    .None
+}
+
+fn join(parts: Vec<str>, n: u64) -> str {
+    let out = ""
+    for i in 0..n {
+        if i > 0 { out.push(".") }
+        out.push(parts[i])
+    }
+    out
+}
+
+/// The names in a chain of selections from an identifier, if `e` is one.
+fn Checker.qualifiers(c: Checker, e: u64) -> Option<Vec<str>> {
+    let names: Vec<str> = []
+    let at = e
+    loop {
+        match c.ast.exprs[at].kind {
+            .Ident(name) => {
+                names.push(name.clone())
+                break
+            }
+            .Select { operand, field, test_only } if !test_only => {
+                names.push(field.clone())
+                at = operand
+            }
+            _ => return .None
+        }
+    }
+    names.reverse()
+    .Some(names)
+}
+
+/// Whether any prefix of a qualified name refers to something.
+fn Checker.has_declared_prefix(c: Checker, env: cel.env.Env, names: Vec<str>, n: u64) -> bool {
+    let prefix: Vec<str> = []
+    for i in 0..n {
+        prefix.push(names[i].clone())
+        if c.resolve(env, prefix).is_some() { return true }
+    }
+    false
+}
+
+/// Reports a qualified name that means nothing, if there is one to suggest
+/// instead.
+fn Checker.report_misspelling(mut c: Checker, env: cel.env.Env, id: i64, name: str) -> bool {
+    let found = c.suggestions(env, name)
+    if found.is_empty() { return false }
+    c.undeclared_with(env, id, name, found)
+    true
+}
+
+fn Checker.become_ident(mut c: Checker, e: u64, r: cel.env.Resolved) {
+    c.set_type(e, r.type.clone())
+    c.set_reference(e, Reference { name: r.name.clone(), value: r.value.clone() })
+    c.ast.exprs[e].kind = .Ident(r.name.clone())
+}
+
+fn Checker.ident(mut c: Checker, env: cel.env.Env, e: u64, name: str) {
+    if c.resolve(env, [name.clone()]) is .Some(r) {
+        c.become_ident(e, r)
+        return
+    }
+    c.set_type(e, cel.types.Type.of(.Error))
+    c.undeclared(env, c.ast.exprs[e].id, name)
+}
+
+fn Checker.select(mut c: Checker, env: cel.env.Env, e: u64, operand: u64, field: str, test_only: bool) {
+    if !test_only && c.qualifiers(e) is .Some(names) {
+        if c.resolve(env, names) is .Some(r) {
+            c.become_ident(e, r)
+            return
+        }
+        if !c.has_declared_prefix(env, names, names.len() - 1)
+            && c.report_misspelling(env, c.ast.exprs[e].id, join(names, names.len())) {
+            c.set_type(e, cel.types.Type.of(.Error))
+            return
+        }
+    }
+    let t = c.select_field(env, e, operand, field, false)
+    c.set_type(e, if test_only { cel.types.Type.of(.Bool) } else { c.mapping.apply(t, false) })
+}
+
+fn Checker.field_type(mut c: Checker, env: cel.env.Env, id: i64, message: str, field: str) -> Option<cel.types.Type> {
+    if !env.has_message(message) {
+        c.report(id, "unexpected failed resolution of '$message'")
+        return .None
+    }
+    if env.field_type(message, field) is .Some((t, is_json)) {
+        if env.schema.json_names && !is_json { c.report(id, "undefined field '$field'") }
+        return .Some(t)
+    }
+    c.report(id, "undefined field '$field'")
+    .None
+}
+
+fn Checker.select_field(mut c: Checker, env: cel.env.Env, e: u64, operand: u64, field: str, optional: bool) -> cel.types.Type {
+    c.check(env, operand)
+    let from = c.mapping.apply(c.type_of(operand), false)
+    let is_optional = from.is_optional()
+    if is_optional { from = from.params[0].clone() }
+    let id = c.ast.exprs[e].id
+    let out = match from.kind {
+        .Map => from.params[1].clone()
+        .Message => c.field_type(env, id, from.name, field) ?? cel.types.Type.of(.Error)
+        .Param => {
+            let _ = c.is_assignable(cel.types.Type.of(.Dyn), from)
+            cel.types.Type.of(.Dyn)
+        }
+        _ => {
+            if !from.is_dyn_or_error() { c.report(id, "type '${from.format()}' does not support field selection") }
+            cel.types.Type.of(.Dyn)
+        }
+    }
+    if is_optional || optional { cel.types.Type.optional(out) } else { out }
+}
+
+fn Checker.optional_select(mut c: Checker, env: cel.env.Env, e: u64, member: bool, args: Vec<u64>) {
+    let id = c.ast.exprs[e].id
+    if args.len() != 2 || member {
+        let what = if member { " member call with" } else { "" }
+        c.report(id, "unsupported optional field selection: incorrect signature.$what argument count: ${args.len()}")
+        return
+    }
+    let field: Option<str> = match c.ast.exprs[args[1]].kind {
+        .Literal(.Text(name)) => .Some(name.clone())
+        _ => .None
+    }
+    if field is .Some(name) {
+        let t = c.select_field(env, e, args[0], name, true)
+        c.set_type(e, c.mapping.apply(t, false))
+        c.set_reference(e, Reference { overloads: ["select_optional_field"] })
+    } else {
+        c.report(c.ast.exprs[args[1]].id, "unsupported optional field selection")
+    }
+}
+
+fn Checker.call(mut c: Checker, env: cel.env.Env, e: u64, target: Option<u64>, function: str, args: Vec<u64>) {
+    if function == cel.ast.OPT_SELECT {
+        c.optional_select(env, e, target.is_some(), args)
+        return
+    }
+    for a in args { c.check(env, a) }
+    let id = c.ast.exprs[e].id
+    if target is .Some(on) {
+        if c.qualifiers(on) is .Some(names) {
+            let full = "${join(names, names.len())}.$function"
+            if env.find_function(full) is .Some(f) {
+                c.ast.exprs[e].kind = .Call { target: .None, function: f.name.clone(), args: args.clone() }
+                c.apply_function(env, e, f, .None, args)
+                return
+            }
+            // The first name can itself be qualified by a leading dot.
+            if !c.has_declared_prefix(env, names, names.len()) && c.report_misspelling(env, id, full) {
+                c.set_type(e, cel.types.Type.of(.Error))
+                return
+            }
+        }
+        c.check(env, on)
+        if env.find_function(function) is .Some(f) {
+            c.apply_function(env, e, f, target, args)
+            return
+        }
+        c.set_type(e, cel.types.Type.of(.Error))
+        c.undeclared(env, id, function)
+        return
+    }
+    if env.find_function(function) is .Some(f) {
+        c.ast.exprs[e].kind = .Call { target: .None, function: f.name.clone(), args: args.clone() }
+        c.apply_function(env, e, f, .None, args)
+        return
+    }
+    c.undeclared(env, id, function)
+    c.set_type(e, cel.types.Type.of(.Error))
+}
+
+/// Finds the overloads of `f` that suit the arguments, and the type they give.
+fn Checker.apply_function(mut c: Checker, env: cel.env.Env, e: u64, f: cel.decls.Function, target: Option<u64>, args: Vec<u64>) {
+    let types: Vec<cel.types.Type> = []
+    if target is .Some(on) { types.push(c.type_of(on)) }
+    for a in args { types.push(c.type_of(a)) }
+    let logical = f.name == cel.ast.LOGICAL_AND || f.name == cel.ast.LOGICAL_OR
+    let r = Reference {}
+    let result: Option<cel.types.Type> = .None
+    for o in f.overloads {
+        if env.is_disabled(o.id) || target.is_some() != o.member { continue }
+        if logical {
+            let bool_type = cel.types.Type.of(.Bool)
+            let ok = true
+            for i in 0..types.len() {
+                if !c.is_assignable(types[i], bool_type) {
+                    c.mismatch(c.ast.exprs[args[i]].id, bool_type, types[i])
+                    ok = false
+                }
+            }
+            if ok { c.set_reference(e, Reference { overloads: [o.id.clone()] }) }
+            c.set_type(e, if ok { bool_type } else { cel.types.Type.of(.Error) })
+            return
+        }
+        let takes = o.args.clone()
+        let gives = o.result.clone()
+        if !o.params.is_empty() {
+            let fresh = Mapping { types: Map.new() }
+            for p in o.params {
+                let v = c.new_variable()
+                fresh.types.insert(p.clone(), v)
+            }
+            for i in 0..takes.len() { takes[i] = fresh.apply(o.args[i], false) }
+            gives = fresh.apply(o.result, false)
+        }
+        if !c.are_assignable(types, takes) { continue }
+        if !r.overloads.contains(o.id) { r.overloads.push(o.id.clone()) }
+        let given = c.mapping.apply(gives, false)
+        if result is .Some(have) {
+            if !have.is_dyn() && !given.is_exactly(have) { result = .Some(cel.types.Type.of(.Dyn)) }
+        } else {
+            result = .Some(given)
+        }
+    }
+    if result is .Some(t) {
+        c.set_type(e, t.clone())
+        c.set_reference(e, r)
+        return
+    }
+    let shown: Vec<cel.types.Type> = []
+    for t in types { shown.push(c.mapping.apply(t, true)) }
+    let applied = cel.types.format_call(shown, target.is_some())
+    c.report(c.ast.exprs[e].id, "found no matching overload for '${f.name}' applied to '$applied'")
+    c.set_type(e, cel.types.Type.of(.Error))
+}
+
+/// The type of the elements of an aggregate that has had ones of type
+/// `previous` once it has one of type `current` too.
+fn Checker.join(mut c: Checker, previous: Option<cel.types.Type>, current: cel.types.Type) -> Option<cel.types.Type> {
+    if previous is .Some(p) {
+        if c.is_assignable(p, current) { return .Some(most_general(p, current)) }
+        return .Some(cel.types.Type.of(.Dyn))
+    }
+    .Some(current.clone())
+}
+
+/// The type of the value in an optional entry, which must be an optional.
+fn Checker.unwrap_entry(mut c: Checker, e: u64) -> cel.types.Type {
+    let t = c.type_of(e)
+    if t.is_optional() { return t.params[0].clone() }
+    if !t.is_dyn() { c.mismatch(c.ast.exprs[e].id, cel.types.Type.optional(t.clone()), t) }
+    t
+}
+
+fn Checker.list(mut c: Checker, env: cel.env.Env, e: u64, elements: Vec<u64>, optional: Vec<u64>) {
+    let elem: Option<cel.types.Type> = .None
+    for i in 0..elements.len() {
+        c.check(env, elements[i])
+        let t = if optional.contains(i) { c.unwrap_entry(elements[i]) } else { c.type_of(elements[i]) }
+        elem = c.join(elem, t)
+    }
+    let of = elem ?? c.new_variable()
+    c.set_type(e, cel.types.Type.list(of))
+}
+
+fn Checker.map(mut c: Checker, env: cel.env.Env, e: u64, entries: Vec<cel.ast.MapEntry>) {
+    let key: Option<cel.types.Type> = .None
+    let value: Option<cel.types.Type> = .None
+    for m in entries {
+        c.check(env, m.key)
+        key = c.join(key, c.type_of(m.key))
+        c.check(env, m.value)
+        let t = if m.optional { c.unwrap_entry(m.value) } else { c.type_of(m.value) }
+        value = c.join(value, t)
+    }
+    let k = key ?? c.new_variable()
+    let v = value ?? c.new_variable()
+    c.set_type(e, cel.types.Type.map(k, v))
+}
+
+/// The message a well-known type is constructed as.
+fn well_known_name(t: cel.types.Type) -> Option<str> {
+    let name = match t.kind {
+        .Any => "google.protobuf.Any"
+        .Timestamp => "google.protobuf.Timestamp"
+        .Duration => "google.protobuf.Duration"
+        .Dyn => "google.protobuf.Value"
+        .Null => "google.protobuf.NullValue"
+        .Bool if t.nullable => "google.protobuf.BoolValue"
+        .Bytes if t.nullable => "google.protobuf.BytesValue"
+        .Double if t.nullable => "google.protobuf.DoubleValue"
+        .Int if t.nullable => "google.protobuf.Int64Value"
+        .Text if t.nullable => "google.protobuf.StringValue"
+        .Uint if t.nullable => "google.protobuf.UInt64Value"
+        .List if t.params[0].kind == .Dyn => "google.protobuf.ListValue"
+        .Map if t.params[0].kind == .Text && !t.params[0].nullable && t.params[1].kind == .Dyn => "google.protobuf.Struct"
+        _ => return .None
+    }
+    .Some(name)
+}
+
+fn Checker.construct(mut c: Checker, env: cel.env.Env, e: u64, written: str, fields: Vec<cel.ast.Field>) {
+    let id = c.ast.exprs[e].id
+    let found: Option<(str, cel.types.Type)> = .None
+    for name in env.candidates(written) {
+        if env.find_type(name) is .Some(t) {
+            found = .Some((name.clone(), t))
+            break
+        }
+    }
+    let error = cel.types.Type.of(.Error)
+    if found is .Some((name, t)) {
+        if name != written { c.ast.exprs[e].kind = .Struct { type_name: name.clone(), fields: fields.clone() } }
+        c.set_reference(e, Reference { name: name.clone() })
+        let message = name.clone()
+        let result = t.clone()
+        if well_known_name(t) is .Some(w) {
+            message = w
+        } else if t.kind == .Message {
+            message = t.name.clone()
+        } else {
+            c.report(id, "'${t.declared_name()}' is not a message type")
+            result = error.clone()
+        }
+        c.set_type(e, result)
+        for f in fields {
+            c.check(env, f.value)
+            let want = c.field_type(env, f.id, message, f.name) ?? error.clone()
+            let given = if f.optional { c.unwrap_entry(f.value) } else { c.type_of(f.value) }
+            if !c.is_assignable(want, given) {
+                c.report(f.id, "expected type of field '${f.name}' is '${want.format()}' but provided type is '${given.format()}'")
+            }
+        }
+        return
+    }
+    c.undeclared(env, id, written)
+    c.set_type(e, error)
+}
+
+fn Checker.expect(mut c: Checker, e: u64, t: cel.types.Type) {
+    let given = c.type_of(e)
+    if !c.is_assignable(t, given) { c.mismatch(c.ast.exprs[e].id, t, given) }
+}
+
+fn Checker.fold(mut c: Checker, env: cel.env.Env, e: u64, f: cel.ast.Fold) {
+    c.check(env, f.range)
+    c.check(env, f.init)
+    let range = c.mapping.apply(c.type_of(f.range), false)
+    let accu = c.type_of(f.init)
+    c.scopes.push([])
+    c.declare(f.accu, accu.clone())
+    let two = !f.var2.is_empty()
+    let first = cel.types.Type.of(.Dyn)
+    let second = cel.types.Type.of(.Dyn)
+    match range.kind {
+        .List => {
+            first = if two { cel.types.Type.of(.Int) } else { range.params[0].clone() }
+            second = range.params[0].clone()
+        }
+        .Map => {
+            first = range.params[0].clone()
+            second = range.params[1].clone()
+        }
+        .Dyn | .Error | .Param => { let _ = c.is_assignable(cel.types.Type.of(.Dyn), range) }
+        _ => {
+            c.report(c.ast.exprs[f.range].id
+                "expression of type '${range.format()}' cannot be range of a comprehension (must be list, map, or dynamic)")
+            first = cel.types.Type.of(.Error)
+            second = cel.types.Type.of(.Error)
+        }
+    }
+    c.scopes.push([])
+    c.declare(f.var, first)
+    if two { c.declare(f.var2, second) }
+    c.check(env, f.condition)
+    c.expect(f.condition, cel.types.Type.of(.Bool))
+    c.check(env, f.step)
+    c.expect(f.step, accu)
+    c.scopes.truncate(c.scopes.len() - 1)
+    c.check(env, f.result)
+    c.scopes.truncate(c.scopes.len() - 1)
+    c.set_type(e, c.mapping.apply(c.type_of(f.result), false))
+}
+
+fn Checker.check(mut c: Checker, env: cel.env.Env, e: u64) {
+    let kind = c.ast.exprs[e].kind.clone()
+    match kind {
+        .Unspecified => {}
+        .Literal(v) => {
+            let k: cel.types.TypeKind = match v {
+                .Null => .Null
+                .Bool(_) => .Bool
+                .Int(_) => .Int
+                .Uint(_) => .Uint
+                .Double(_) => .Double
+                .Text(_) => .Text
+                .Bytes(_) => .Bytes
+            }
+            c.set_type(e, cel.types.Type.of(k))
+        }
+        .Ident(name) => c.ident(env, e, name)
+        .Select { operand, field, test_only } => c.select(env, e, operand, field, test_only)
+        .Call { target, function, args } => c.call(env, e, target, function, args)
+        .List { elements, optional } => c.list(env, e, elements, optional)
+        .MapLiteral(entries) => c.map(env, e, entries)
+        .Struct { type_name, fields } => c.construct(env, e, type_name, fields)
+        .Fold(f) => c.fold(env, e, f)
+    }
+}
+
+/// Works out the types in a parsed expression, reporting what cannot be right.
+pub fn check(env: cel.env.Env, move ast: cel.ast.Ast, line_starts: Vec<u64>) -> Checked {
+    let issues = cel.ast.Issues {}
+    if env.max_nodes > 0 {
+        let count = cel.ast.count(ast)
+        if count > env.max_nodes {
+            issues.add(0, cel.ast.NOWHERE, "expression node count exceeds limit: count $count, limit ${env.max_nodes}")
+            return Checked { ast, types: Map.new(), references: Map.new(), issues }
+        }
+    }
+    if env.contradiction is .Some(message) {
+        issues.add(0, cel.ast.NOWHERE, message.clone())
+        return Checked { ast, types: Map.new(), references: Map.new(), issues }
+    }
+    let c = Checker {
+        ast, line_starts: line_starts.clone(), types: Map.new(), references: Map.new(), issues
+        mapping: Mapping { types: Map.new() }, scopes: [], variables: 0, catalog: .None
+    }
+    c.check(env, c.ast.root)
+    let types: Map<i64, cel.types.Type> = Map.new()
+    for (id, t) in c.types.entries() { types.insert(id, c.mapping.apply(t, true)) }
+    c.issues.sort()
+    let out = Checked { ast: c.ast, types, references: c.references, issues: c.issues }
+    if out.issues.count > 0 { out } else { cel.validate.validate(env, out, line_starts) }
+}

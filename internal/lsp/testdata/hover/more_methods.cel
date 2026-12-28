@@ -1,1 +1,0 @@
-"hello world".endsWith("world") && "abc123".matches("[a-z]+[0-9]+")

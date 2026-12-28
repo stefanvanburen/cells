@@ -1,0 +1,163 @@
+namespace cells
+
+/// Why an environment cannot be had.
+pub struct Unusable { pub message: str }
+
+priv fn unusable(message: str) -> Unusable { Unusable { message: message.clone() } }
+
+/// What expressions are checked against. With nothing set it is plain CEL.
+pub struct Options {
+    /// A file in cel-go's format that declares what expressions may refer to.
+    pub config_path: str = ""
+    /// Extensions to have besides those the configuration names.
+    pub extensions: Vec<str> = []
+    /// Files that hold an encoded `google.protobuf.FileDescriptorSet`, whose
+    /// types the configuration can refer to.
+    pub descriptor_sets: Vec<str> = []
+}
+
+/// What a configuration refers to, looked up before any of it is applied, as
+/// cel-go does.
+priv struct Declared {
+    variables: Vec<cel.decls.Variable> = []
+    functions: Vec<cel.decls.Function> = []
+}
+
+priv fn resolve_overload(env: cel.env.Env, o: cel.config.Overload) -> cel.decls.Overload fails { cel.config.Invalid } {
+    let args: Vec<cel.types.Type> = []
+    let whys = ""
+    let result = cel.types.Type.of(.Dyn)
+    // The receiver comes first among the arguments, but its problem comes last.
+    for i in 0..o.args.len() + 2 {
+        let type = if i < o.args.len() { o.args[i].clone() } else if i == o.args.len() { o.result.clone() } else { o.target.clone() ?? break }
+        let found = type.resolve(env) catch {
+            cel.config.Invalid { message } => {
+                if !whys.is_empty() { whys.push("\n") }
+                whys.push(message)
+                continue
+            }
+        }
+        if i < o.args.len() {
+            args.push(found)
+        } else if i == o.args.len() {
+            result = found
+        } else {
+            args.insert(0, found) catch { _ => {} }
+        }
+    }
+    if !whys.is_empty() { fail cel.config.Invalid { message: whys } }
+    let out = cel.decls.Overload.new(o.id, o.target.is_some(), args, result)
+    out.examples = cel.decls.part_examples(o.examples)
+    out
+}
+
+/// The full name of the message whose fields are to be variables.
+priv fn context_name(env: cel.env.Env, name: str) -> str fails { Unusable } {
+    let full = if name.starts_with(".") { name[1..name.len()].clone() } else { name.clone() }
+    if !env.has_message(full) { fail unusable("invalid context proto type: ${cel.quote.quote(name)}") }
+    // Messages that stand for other values are not messages to cel-go.
+    let go = match full {
+        "google.protobuf.Value" => "structpb.NullValue"
+        "google.protobuf.Any" => "*errors.errorString"
+        "google.protobuf.Timestamp" => "time.Time"
+        "google.protobuf.Duration" => "time.Duration"
+        "google.protobuf.BoolValue" => "bool"
+        "google.protobuf.BytesValue" => "[]uint8"
+        "google.protobuf.DoubleValue" | "google.protobuf.FloatValue" => "float64"
+        "google.protobuf.Int32Value" | "google.protobuf.Int64Value" => "int64"
+        "google.protobuf.StringValue" => "string"
+        "google.protobuf.UInt32Value" | "google.protobuf.UInt64Value" => "uint64"
+        _ => return full
+    }
+    fail unusable("unsupported context type: $go")
+}
+
+priv fn resolve(env: cel.env.Env, config: cel.config.Config) -> Declared fails { Unusable } {
+    if config.context is .Some(name) {
+        let _ = context_name(env, name)?
+    }
+    let out = Declared {}
+    for v in config.variables {
+        let type = v.type.resolve(env) catch {
+            cel.config.Invalid { message } => fail unusable("invalid variable ${cel.quote.quote(v.name)}: $message")
+        }
+        out.variables.push(cel.decls.Variable { name: v.name.clone(), type, doc: v.doc.clone() })
+    }
+    for f in config.functions {
+        let made = cel.decls.Function { name: f.name.clone(), doc: f.doc.clone() }
+        let overloads: Vec<cel.decls.Overload> = []
+        for o in f.overloads {
+            overloads.push(resolve_overload(env, o) catch {
+                cel.config.Invalid { message } => fail unusable("invalid function ${cel.quote.quote(f.name)}: $message")
+            })
+        }
+        for o in overloads {
+            made.add(o.clone()) catch { cel.decls.Conflict { message } => fail unusable(message) }
+        }
+        out.functions.push(made)
+    }
+    out
+}
+
+priv const LIMITING: [str; 3] = [cel.validate.COMPREHENSION_NESTING, cel.validate.BIND_NESTING, cel.validate.REGEX_SIZE]
+
+priv const OTHERS: [str; 4] = [cel.validate.DURATION, cel.validate.TIMESTAMP, cel.validate.REGEX, cel.validate.HOMOGENEOUS]
+
+priv fn add_validator(mut env: cel.env.Env, v: cel.config.Validator) fails { Unusable } {
+    let limit = if LIMITING.any({ have => have == v.name }) {
+        v.limit() catch { cel.config.Invalid { message } => fail unusable(message) }
+    } else if OTHERS.any({ have => have == v.name }) {
+        0
+    } else {
+        fail unusable("unknown CEL validator ${cel.quote.quote(v.name)}")
+    }
+    env.add_validator(v.name, limit)
+}
+
+priv fn apply(mut env: cel.env.Env, config: cel.config.Config) fails { Unusable, cel.decls.Conflict } {
+    let declared = resolve(env, config)?
+    if config.has_subset { fail unusable("invalid subset of stdlib: create a custom env") }
+    if !config.container.is_empty() { env.enter(config.container)? }
+    for name in config.imports { env.abbreviate(name)? }
+    for f in config.features {
+        if f.name == "cel.feature.cross_type_numeric_comparisons" { env.mixed_comparisons = f.enabled }
+        if f.name == "cel.feature.json_field_names" { env.schema.json_names = f.enabled }
+    }
+    if config.context is .Some(name) { env.declare_context(context_name(env, name)?) }
+    for v in declared.variables { env.variables.push(v.clone()) }
+    for f in declared.functions { env.add_function(f.clone())? }
+    for l in config.limits { env.set_limit(l.name, l.value) }
+    for v in config.validators { add_validator(mut env, v)? }
+    for x in config.extensions {
+        // An extension without a version is the newest there is, rather than the
+        // oldest as in cel-go.
+        let own = extension_name(x.name)
+        if x.version.is_empty() && is_extension(own) {
+            install_newest(mut env, own)?
+        } else if x.version == "latest" && is_extension(x.name) {
+            install_newest(mut env, x.name)?
+        } else {
+            let version = x.number() catch { cel.config.Invalid { message } => fail unusable(message) }
+            install_version(mut env, x.name, version)?
+        }
+    }
+}
+
+/// Makes an environment of a configuration, extensions by name, and the types
+/// that descriptor sets describe.
+pub fn assemble(config: cel.config.Config, extensions: Vec<str>, sets: Vec<Vec<cel.descriptor.File>>) -> cel.env.Env fails { Unusable } {
+    try {
+        let env = cel.env.Env.new()?
+        for files in sets { env.schema.add_set(files.clone())? }
+        let all = config.clone()
+        for name in extensions { all.extensions.push(cel.config.Extension { name: extension_name(name), version: "latest" }) }
+        apply(mut env, all)?
+        for name in [cel.validate.DURATION, cel.validate.TIMESTAMP, cel.validate.REGEX] { env.add_validator(name, 0) }
+        env.finish()
+        env
+    } catch {
+        cel.schema.Unusable { message } => fail unusable(message)
+        cel.decls.Conflict { message } => fail unusable(message)
+        Unusable { message } => fail unusable(message)
+    }
+}

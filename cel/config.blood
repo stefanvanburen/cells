@@ -1,0 +1,255 @@
+namespace cel.config
+
+/// A description of an environment in cel-go's format,
+/// <https://pkg.go.dev/cel.dev/cel-go/common/env#Config>.
+pub struct Config {
+    pub container: str = ""
+    pub imports: Vec<str> = []
+    /// Whether it says which part of the standard library to have.
+    pub has_subset: bool = false
+    pub extensions: Vec<Extension> = []
+    /// The message whose fields are variables.
+    pub context: Option<str> = .None
+    pub variables: Vec<Variable> = []
+    pub functions: Vec<Function> = []
+    pub validators: Vec<Validator> = []
+    pub features: Vec<Feature> = []
+    pub limits: Vec<Limit> = []
+}
+
+pub struct Extension {
+    pub name: str
+    /// A number, `latest`, or nothing, which stands for 0.
+    pub version: str = ""
+}
+
+pub struct Variable {
+    pub name: str
+    pub doc: str = ""
+    pub type: TypeName
+}
+
+pub struct Function {
+    pub name: str
+    pub doc: str = ""
+    pub overloads: Vec<Overload> = []
+}
+
+pub struct Overload {
+    pub id: str
+    pub examples: Vec<str> = []
+    pub target: Option<TypeName> = .None
+    pub args: Vec<TypeName> = []
+    pub result: TypeName
+}
+
+pub struct Validator {
+    pub name: str
+    options: Table
+}
+
+pub struct Feature {
+    pub name: str
+    pub enabled: bool
+}
+
+pub struct Limit {
+    pub name: str
+    /// Unlimited if negative, and what it is by default if 0.
+    pub value: i64
+}
+
+const FEATURES: [str; 4] = [
+    "cel.feature.macro_call_tracking", "cel.feature.cross_type_numeric_comparisons"
+    "cel.feature.backtick_escape_syntax", "cel.feature.json_field_names"
+]
+
+const LIMITS: [str; 6] = [
+    "cel.limit.expression_code_points", "cel.limit.parse_error_recovery", "cel.limit.parse_recursion_depth"
+    "cel.limit.max_ast_depth", "cel.limit.expression_node_count", "cel.limit.regex_program_size"
+]
+
+/// What is wrong with a configuration, which is reported all at once.
+struct Problems { list: Vec<str> = [] }
+
+fn Problems.add(mut p: Problems, move message: str) { p.list.push(message) }
+
+/// The fields of an element of a list, if it has any and `key` is among them.
+fn element(mut p: Problems, x: Data, what: str, key: str, missing: str) -> Option<Table> {
+    let .Table(t) = x else {
+        p.add("invalid $what: nil")
+        return .None
+    }
+    if !t.text(key).is_empty() { return .Some(t.clone()) }
+    p.add("invalid $what: missing $missing")
+    .None
+}
+
+fn texts(t: Table, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in t.list(name) {
+        if x is .Text(s) { out.push(s.clone()) }
+    }
+    out
+}
+
+/// Why a type is not well formed, if it is not.
+fn problem(t: TypeName) -> Option<str> {
+    t.validate() catch { Invalid { message } => return .Some(message) }
+    .None
+}
+
+/// The version an extension asks for.
+pub fn Extension.number(x: Extension) -> u64 fails { Invalid } {
+    if x.version == "latest" { return cel.library.NEWEST }
+    if x.version.is_empty() { return 0 }
+    let quoted = cel.quote.quote(x.version)
+    let why = "invalid extension ${cel.quote.quote(x.name)} version: strconv.ParseUint: parsing $quoted: "
+    let n: u64 = 0
+    for c in std.bytes.of_str(x.version) {
+        if c < '0' || c > '9' { fail invalid("${why}invalid syntax") }
+        n = std.num.min(n * 10 + (c - '0').to_u64(), cel.library.NEWEST + 1)
+    }
+    if n > cel.library.NEWEST { fail invalid("${why}value out of range") }
+    n
+}
+
+/// The limit a validator is set up with.
+pub fn Validator.limit(v: Validator) -> i64 fails { Invalid } {
+    let given = v.options.keys.any({ k => k is .Text(s) && s == "limit" })
+    if !given { fail invalid("invalid validator: ${v.name} missing limit") }
+    match v.options.get("limit") {
+        .Int(n) => n
+        .Float(f) => fail invalid("invalid validator: ${v.name}, limit value is not a whole number: ${cel.number.format_short(f)}")
+        other => fail invalid("invalid validator: ${v.name} unsupported limit type: ${other.show()}")
+    }
+}
+
+fn read_variables(mut p: Problems, t: Table) -> Vec<Variable> {
+    let out: Vec<Variable> = []
+    for given in t.list("variables") {
+        let v = element(mut p, given, "variable", "name", "variable name") ?? continue
+        let type = TypeName.absent()
+        if !v.text("type_name").is_empty() {
+            type = TypeName { name: v.text("type_name"), params: types_in(v, "params"), is_param: v.flag("is_type_param") }
+        } else if v.get("type") is .Type(given) {
+            type = given
+        }
+        let name = v.text("name")
+        if problem(type) is .Some(why) {
+            p.add("invalid variable ${cel.quote.quote(name)}: $why")
+        } else if type.is_param {
+            p.add("invalid variable ${cel.quote.quote(name)}: variables cannot be type parameters")
+        }
+        out.push(Variable { name, doc: v.text("description"), type })
+    }
+    out
+}
+
+fn read_overload(o: Table) -> Overload fails { Invalid } {
+    let id = o.text("id")
+    if id.is_empty() { fail invalid("invalid overload: missing overload id") }
+    let of = "invalid overload ${cel.quote.quote(id)}"
+    let whys: Vec<str> = []
+    let target: Option<TypeName> = .None
+    if o.get("target") is .Type(t) {
+        if problem(t) is .Some(why) { whys.push("$of target: $why") }
+        target = .Some(t)
+    }
+    let args = types_in(o, "args")
+    for i in 0..args.len() {
+        if problem(args[i]) is .Some(why) { whys.push("$of arg[$i]: $why") }
+    }
+    let result = if o.get("return") is .Type(t) { t } else { TypeName.absent() }
+    if problem(result) is .Some(why) { whys.push("$of return: $why") }
+    if !whys.is_empty() { fail invalid(joined(whys, "\n")) }
+    Overload { id, examples: texts(o, "examples"), target, args, result }
+}
+
+fn read_functions(mut p: Problems, t: Table) -> Vec<Function> {
+    let out: Vec<Function> = []
+    for given in t.list("functions") {
+        let x = element(mut p, given, "function", "name", "function name") ?? continue
+        let name = x.text("name")
+        let of = "invalid function ${cel.quote.quote(name)}"
+        let f = Function { name, doc: x.text("description") }
+        let overloads = x.list("overloads")
+        if overloads.is_empty() { p.add("$of: missing overloads") }
+        for o in overloads {
+            if o is .Table(fields) {
+                f.overloads.push(read_overload(fields) catch {
+                    Invalid { message } => {
+                        p.add("$of: $message")
+                        continue
+                    }
+                })
+            } else {
+                p.add("$of: invalid overload: nil")
+            }
+        }
+        out.push(f)
+    }
+    out
+}
+
+/// Reads a configuration and checks that it is well formed. What it refers to
+/// is not looked up.
+pub fn read(bytes: [u8]) -> Config fails { Invalid } {
+    let t = decode(bytes)?
+    let p = Problems {}
+    let c = Config { container: t.text("container") }
+    for given in t.list("imports") {
+        let x = element(mut p, given, "import", "name", "type name") ?? continue
+        c.imports.push(x.text("name"))
+    }
+    if t.get("stdlib") is .Table(s) {
+        c.has_subset = true
+        for of in ["macros", "functions"] {
+            if !s.list("include_$of").is_empty() && !s.list("exclude_$of").is_empty() {
+                p.add("invalid subset: cannot both include and exclude $of")
+            }
+        }
+    }
+    for given in t.list("extensions") {
+        let x = element(mut p, given, "extension", "name", "name") ?? continue
+        let e = Extension { name: x.text("name"), version: x.text("version") }
+        let _ = e.number() catch {
+            Invalid { message } => {
+                p.add(message)
+                continue
+            }
+        }
+        c.extensions.push(e)
+    }
+    if t.get("context_variable") is .Table(x) {
+        let name = if x.text("type_name").is_empty() { x.text("type") } else { x.text("type_name") }
+        if name.is_empty() { p.add("invalid context variable: missing type name") }
+        if !t.list("variables").is_empty() {
+            p.add("invalid config: either context variable or variables may be set, but not both")
+        }
+        c.context = .Some(name)
+    }
+    c.variables = read_variables(mut p, t)
+    c.functions = read_functions(mut p, t)
+    for given in t.list("features") {
+        let x = element(mut p, given, "feature", "name", "name") ?? continue
+        c.features.push(Feature { name: x.text("name"), enabled: x.flag("enabled") })
+    }
+    for given in t.list("limits") {
+        let x = element(mut p, given, "limit", "name", "name") ?? continue
+        c.limits.push(Limit { name: x.text("name"), value: if x.get("value") is .Int(n) { n } else { 0 } })
+    }
+    for given in t.list("validators") {
+        let x = element(mut p, given, "validator", "name", "name") ?? continue
+        c.validators.push(Validator { name: x.text("name"), options: if x.get("config") is .Table(o) { o } else { Table {} } })
+    }
+    if !p.list.is_empty() { fail invalid(joined(p.list, "\n")) }
+    for f in c.features {
+        if !FEATURES.any({ known => known == f.name }) { p.add("unknown CEL feature ${cel.quote.quote(f.name)}") }
+    }
+    for l in c.limits {
+        if !LIMITS.any({ known => known == l.name }) { p.add("unknown CEL limit ${cel.quote.quote(l.name)}") }
+    }
+    if !p.list.is_empty() { fail invalid(joined(p.list, "\n")) }
+    c
+}

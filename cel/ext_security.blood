@@ -1,0 +1,258 @@
+namespace cel.ext
+
+/// The largest token that is read.
+const MAX_TOKEN: u64 = 10485760
+
+priv fn hash_name(name: str) -> str {
+    let s = std.text.ascii_upper_str(trim(name)).replace("-", "_").replace("/", "_")
+    if s.starts_with("SHA_") { "SHA${s[4..s.len()]}" } else { s }
+}
+
+priv fn find_hash(name: str) -> Option<str> {
+    let bare = hash_name(name)
+    let known = if bare.starts_with("HS") { "SHA${bare[2..bare.len()]}" } else { bare }
+    match known {
+        "SHA256" | "SHA384" | "SHA512" | "SHA224" | "SHA512_256" | "SHA512_224" => .Some(known)
+        _ => .None
+    }
+}
+
+priv fn digest(hash: str, message: Vec<u8>) -> Vec<u8> {
+    match hash {
+        "SHA224" => cel.sha2.sha224(message)
+        "SHA256" => std.crypto.sha256(message).to_vec()
+        "SHA384" => std.crypto.sha384(message).to_vec()
+        "SHA512_224" => cel.sha2.sha512_224(message)
+        "SHA512_256" => cel.sha2.sha512_256(message)
+        _ => std.crypto.sha512(message).to_vec()
+    }
+}
+
+/// The keyed hash of a message, as RFC 2104 defines it.
+priv fn keyed_digest(hash: str, message: Vec<u8>, secret: Vec<u8>) -> Vec<u8> {
+    let width: u64 = if hash == "SHA224" || hash == "SHA256" { 64 } else { 128 }
+    let key = if secret.len() > width { digest(hash, secret) } else { secret.clone() }
+    while key.len() < width { key.push(0) }
+    let inner: Vec<u8> = []
+    let outer: Vec<u8> = []
+    for b in key {
+        inner.push(b ^ 54)
+        outer.push(b ^ 92)
+    }
+    inner.append_copy(message)
+    outer.append_copy(digest(hash, inner))
+    digest(hash, outer)
+}
+
+priv fn bytes(v: cel.value.Value) -> Vec<u8> {
+    match v {
+        .Bytes(b) => b.clone()
+        .Text(s) => std.bytes.of_str(s)
+        _ => []
+    }
+}
+
+priv fn verify(message: str, signature: str, secret: str, algorithm: str) -> bool {
+    let given = trim(signature)
+    let named = algorithm.clone()
+    let at = given.find("=") ?? 0
+    if at > 0 && at < 20 {
+        let prefix = trim(given[0..at])
+        let rest = trim(given[at + 1..given.len()])
+        let lower = std.text.ascii_lower_str(prefix)
+        if find_hash(prefix).is_some() {
+            named = prefix
+            given = rest
+        } else if lower == "v1" || lower == "v0" {
+            given = rest
+        }
+    }
+    let hash = find_hash(named) ?? return false
+    let expected = keyed_digest(hash, std.bytes.of_str(message), std.bytes.of_str(secret))
+    if (std.text.from_hex(given) ?? []) == expected { return true }
+    if (cel.base64.decode_either(given, false, false) ?? []) == expected { return true }
+    if (cel.base64.decode_either(given, true, false) ?? []) == expected { return true }
+    std.bytes.of_str(given) == expected
+}
+
+pub fn hmac(function: str, args: Vec<cel.value.Value>) -> cel.value.Value fails { cel.value.Failed, cel.value.Halt } {
+    match function {
+        "hmac.verify" => {
+            if args[0] is .Text { return .Bool(verify(text(args[0]), text(args[1]), text(args[2]), text(args[3]))) }
+            let hash = find_hash(text(args[3])) ?? return .Bool(false)
+            .Bool(keyed_digest(hash, bytes(args[0]), bytes(args[2])) == bytes(args[1]))
+        }
+        "hmac.digest" => {
+            let name = text(args[1])
+            let hash = find_hash(name) ?? fail cel.value.failed("unsupported HMAC hash algorithm: ${cel.quote.quote(name)}")
+            .Bytes(digest(hash, bytes(args[0])))
+        }
+        "hmac.compute" => {
+            let name = text(args[2])
+            let hash = find_hash(name) ?? fail cel.value.failed("unsupported HMAC hash algorithm: ${cel.quote.quote(name)}")
+            .Bytes(keyed_digest(hash, bytes(args[0]), bytes(args[1])))
+        }
+        // Comparing costs more than any limit on evaluation.
+        _ => fail cel.value.Halt {}
+    }
+}
+
+priv fn segment(s: str, part: str) -> Vec<u8> fails { cel.value.Failed } {
+    for (url, padded) in [(true, false), (true, true), (false, false)] {
+        return cel.base64.decode(s, url, padded) catch { _ => continue }
+    }
+    cel.base64.decode(s, false, true) catch { cel.base64.Malformed { message } => fail cel.value.failed("failed to decode $part: $message") }
+}
+
+/// The name of the Go type JSON is read as.
+priv fn json_type(v: cel.value.Value) -> str {
+    match v {
+        .Null => "<nil>"
+        .Bool(_) => "bool"
+        .Double(_) => "float64"
+        .Text(_) => "string"
+        .List(_) => "[]interface {}"
+        _ => "map[string]interface {}"
+    }
+}
+
+/// Reads the time a claim gives as a number of seconds or as text.
+priv fn time_of(v: cel.value.Value) -> cel.instant.Instant fails { cel.value.Failed } {
+    match v {
+        .Double(x) => from_float(x)?
+        .Text(s) => {
+            let given = trim(s)
+            if given.is_empty() { fail cel.value.failed("invalid RFC 3339 timestamp: ''") }
+            if cel.instant.is_well_formed(given) {
+                let t = cel.instant.parse(given) ?? fail cel.value.failed("invalid RFC 3339 timestamp ${cel.quote.quote(given)}")
+                return within_range(t.second, t.nanos)?
+            }
+            if cel.number.parse_int(given) is .Some(n) { return within_range(n, 0)? }
+            from_float(cel.number.parse_float(given) ?? fail cel.value.failed("unsupported timestamp format: ${cel.quote.quote(given)}"))?
+        }
+        _ => fail cel.value.failed("unsupported timestamp type: ${json_type(v)}")
+    }
+}
+
+priv fn from_float(x: f64) -> cel.instant.Instant fails { cel.value.Failed } {
+    let second = cel.number.to_int(x) ?? fail cel.value.failed("integer overflow")
+    let nanos = ((x - second.to_f64()) * 1000000000.0).to_i64()
+    if nanos < 0 { within_range(second - 1, nanos + cel.instant.SECOND)? } else { within_range(second, nanos)? }
+}
+
+priv fn within_range(second: i64, nanos: i64) -> cel.instant.Instant fails { cel.value.Failed } {
+    let t = cel.instant.Instant { second, nanos }
+    if !t.is_in_range() { fail cel.value.failed("timestamp overflow: ${t.show()}") }
+    t
+}
+
+priv fn claim(h: cel.value.Heap, claims: cel.value.Value, name: str) -> cel.value.Value {
+    let i = if claims is .Map(i) { i } else { return .Null }
+    let j = (h.maps[i].find(.Text(name.clone())) catch { _ => .None }) ?? return .Null
+    h.maps[i].values[j].clone()
+}
+
+priv fn required(h: cel.value.Heap, claims: cel.value.Value, name: str, what: str) -> str fails { cel.value.Failed } {
+    let v = text(claim(h, claims, name))
+    if v.is_empty() { fail cel.value.failed("missing required $what: '$name'") }
+    v
+}
+
+const NEVER: cel.instant.Instant = cel.instant.Instant { second: cel.instant.MIN_SECOND, nanos: 0 }
+
+priv fn required_time(h: cel.value.Heap, claims: cel.value.Value, name: str) -> cel.value.Value fails { cel.value.Failed } {
+    let t = time_of(claim(h, claims, name)) catch { _ => NEVER }
+    if t.compare(NEVER) == 0 { fail cel.value.failed("missing required claim: '$name'") }
+    .Timestamp(t)
+}
+
+priv fn read_token(mut h: cel.value.Heap, source: str) -> cel.value.Value fails { cel.value.Failed } {
+    let s = trim(source)
+    if std.text.ascii_lower_str(s).starts_with("bearer ") { s = trim(s[7..s.len()]) }
+    if s.len() > MAX_TOKEN { fail cel.value.failed("token size exceeds maximum allowed limit of $MAX_TOKEN bytes") }
+    let parts = split(s, ".", 4)
+    if parts.len() < 2 || parts.len() > 3 { fail cel.value.failed("invalid token format: expected 2 or 3 parts, got ${parts.len()}") }
+    let head = segment(parts[0], "header")?
+    let header = cel.json_text.object(mut h, head) catch {
+        cel.json_text.Malformed { message } => fail cel.value.failed("failed to parse header JSON: $message")
+    }
+    let body = segment(parts[1], "payload")?
+    let claims = cel.json_text.object(mut h, body) catch {
+        cel.json_text.Malformed { message } => fail cel.value.failed("failed to parse payload JSON: $message")
+    }
+    let fields: Map<str, cel.value.Value> = Map.new()
+    fields.insert("alg", .Text(required(h, header, "alg", "header")?))
+    fields.insert("issuer", .Text(required(h, claims, "iss", "claim")?))
+    fields.insert("subject", .Text(required(h, claims, "sub", "claim")?))
+    let audience: Vec<str> = []
+    let given = claim(h, claims, "aud")
+    match given {
+        .Null => {}
+        .Text(one) => if !one.is_empty() { audience.push(one.clone()) }
+        .List(_) => {
+            for e in elements(h, given) {
+                if text(e).is_empty() { fail cel.value.failed("invalid claim 'aud': expected non-empty string in audience list, got ${json_type(e)}") }
+                audience.push(text(e))
+            }
+        }
+        _ => fail cel.value.failed("invalid claim 'aud': expected string or array of strings, got ${json_type(given)}")
+    }
+    if audience.is_empty() { fail cel.value.failed("missing required claim: 'aud'") }
+    fields.insert("aud", h.texts(audience))
+    fields.insert("exp", required_time(h, claims, "exp")?)
+    fields.insert("iat", required_time(h, claims, "iat")?)
+    let start = claim(h, claims, "nbf")
+    let not_before = if start is .Null { NEVER } else {
+        time_of(start) catch { cel.value.Failed { message, .. } => fail cel.value.failed("invalid claim 'nbf': $message") }
+    }
+    fields.insert("nbf", .Timestamp(not_before))
+    fields.insert("keyId", .Text(text(claim(h, header, "kid"))))
+    fields.insert("azp", .Text(text(claim(h, claims, "azp"))))
+    fields.insert("id", .Text(text(claim(h, claims, "jti"))))
+    h.tokens.push(cel.token.Token { fields, claims })
+    .Token(h.tokens.len() - 1)
+}
+
+priv fn field(h: cel.value.Heap, token: u64, name: str) -> cel.value.Value { h.tokens[token].fields.lookup(name) ?? cel.value.Value.Null }
+
+pub fn token(mut h: cel.value.Heap, function: str, args: Vec<cel.value.Value>) -> cel.value.Value fails { cel.value.Failed } {
+    if function == "jwt.parse" {
+        let t = read_token(mut h, text(args[0])) catch { cel.value.Failed { message, .. } => fail cel.value.failed("parse token failed: $message") }
+        return h.optional(t)
+    }
+    let none: cel.value.Value = if function == "claim" { .Optional(.None) } else { .Bool(false) }
+    let on = args[0].clone()
+    if on is .Optional(inner) {
+        let i = inner ?? return none
+        on = h.optionals[i].clone()
+    }
+    let i = if on is .Token(i) { i } else { fail cel.value.failed("expected jwt.Token") }
+    if function == "claim" {
+        let v = claim(h, h.tokens[i].claims, text(args[1]))
+        return if v is .Null { none } else { h.optional(v) }
+    }
+    if text(field(h, i, "issuer")) != text(args[1]) { return none }
+    let presenter = text(args[2])
+    let party = text(field(h, i, "azp"))
+    if !party.is_empty() { return .Bool(party == presenter) }
+    .Bool(elements(h, field(h, i, "aud")).any({ e => text(e) == presenter }))
+}
+
+/// Makes a token of the fields an expression sets.
+pub fn make_token(mut h: cel.value.Heap, given: Vec<(str, cel.value.Value)>) -> cel.value.Value fails { cel.value.Failed } {
+    let fields: Map<str, cel.value.Value> = Map.new()
+    for name in ["alg", "issuer", "subject", "keyId", "azp", "id"] { fields.insert(name.clone(), .Text("")) }
+    for name in ["exp", "iat", "nbf"] { fields.insert(name.clone(), .Timestamp(NEVER)) }
+    fields.insert("aud", h.list([]))
+    for (name, v) in given {
+        let fits = match name {
+            "aud" => v is .List && elements(h, v).all({ e => e is .Text })
+            "exp" | "iat" | "nbf" => v is .Timestamp
+            _ => v is .Text
+        }
+        if !fits { fail cel.value.failed("unsupported type conversion from '${h.type_name(v)}' for field '$name'") }
+        fields.insert(name.clone(), v.clone())
+    }
+    h.tokens.push(cel.token.Token { fields, claims: .Null })
+    .Token(h.tokens.len() - 1)
+}

@@ -1,1 +1,0 @@
-optional.of(1).optMap(v, v + 1)

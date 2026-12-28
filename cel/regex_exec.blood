@@ -1,0 +1,285 @@
+namespace cel.regex
+
+/// A slot without an offset, and an [Entry] without a thread.
+priv const NONE: u64 = std.u64.MAX
+
+/// A compiled regular expression, which matches what Go's regexp package
+/// matches with it: the leftmost match and, of those that begin there, the
+/// one that trying the alternatives in order finds first.
+pub struct Regex {
+    priv program: Program
+    priv group_names: Vec<str>
+    /// Whether a match can only begin at the start of the text.
+    priv anchored: bool
+}
+
+/// An instruction in a [Queue], with the thread waiting at it if it is one
+/// that threads wait at.
+@derive(Copy)
+priv struct Entry {
+    pc: u32
+    thread: u64
+}
+
+/// The instructions that threads have come to at an offset, in order of
+/// preference.
+priv struct Queue {
+    entries: Vec<Entry>
+    /// The place in `entries` of each instruction that is there. Those of
+    /// other instructions mean nothing.
+    places: Vec<u32>
+}
+
+/// What is left to do while following instructions that match no characters.
+@derive(Copy)
+priv enum Step {
+    Visit(u32)
+    /// Puts back the offset that a slot had.
+    Restore { slot: u64, offset: u64 }
+}
+
+/// Runs a program on a text in step with its characters.
+priv struct Machine {
+    /// How many slots a thread has: two for each group, or none if only
+    /// whether there is a match matters.
+    width: u64
+    now: Queue
+    next: Queue
+    /// The slots of all threads, one thread after another.
+    slots: Vec<u64> = []
+    /// The threads whose slots are free to use again.
+    free: Vec<u64> = []
+    /// The slots of the thread being followed.
+    current: Vec<u64>
+    /// The slots of the best match so far.
+    best: Vec<u64>
+    steps: Vec<Step> = []
+}
+
+/// Compiles a pattern in the syntax of Go's regexp package.
+pub fn compile(pattern: str) -> Regex fails { Error } {
+    let tree = parse(pattern)?
+    let program = compile_nodes(std.mem.take(mut tree.nodes), tree.root)
+    let anchored = is_anchored(program)
+    Regex { program, group_names: std.mem.take(mut tree.group_names), anchored }
+}
+
+/// How many instructions Go's regexp/syntax package compiles a pattern to.
+pub fn program_size(pattern: str) -> u64 fails { Error } { compile(pattern)?.program.insts.len() }
+
+/// How many groups a pattern has, without the one for the whole match.
+pub fn Regex.group_count(r: Regex) -> u64 { r.group_names.len() - 1 }
+
+/// The name of each group, or an empty one. The first group is the whole
+/// match.
+pub fn Regex.group_names(r: Regex) -> Vec<str> { r.group_names.clone() }
+
+/// Whether any of the text matches.
+pub fn Regex.is_match(r: Regex, text: str) -> bool {
+    let m = Machine.new(r.program.insts.len(), 0)
+    m.search(r, text, 0)
+}
+
+/// The first `limit` matches in the text that do not overlap, or all of them
+/// if `limit` is negative. A match has the start and end of each group that
+/// took part in it.
+pub fn Regex.find_all(r: Regex, text: str, limit: i64) -> Vec<Vec<Option<(u64, u64)>>> {
+    let found: Vec<Vec<Option<(u64, u64)>>> = []
+    let m = Machine.new(r.program.insts.len(), 2 * r.group_names.len())
+    let last_end: Option<u64> = .None
+    let at: u64 = 0
+    while at <= text.len() && (limit < 0 || found.len() < limit.to_u64()) {
+        if !m.search(r, text, at) { break }
+        let start = m.best[0]
+        let end = m.best[1]
+        // An empty match right after the last one does not count.
+        if end > at || last_end != .Some(start) { found.push(groups(m.best)) }
+        at = if end > at { end } else { after_char(text, at) }
+        last_end = .Some(end)
+    }
+    found
+}
+
+/// Pairs the slots of a match up.
+priv fn groups(slots: Vec<u64>) -> Vec<Option<(u64, u64)>> {
+    let out: Vec<Option<(u64, u64)>> = []
+    for g in 0..slots.len() / 2 {
+        let start = slots[g * 2]
+        let end = slots[g * 2 + 1]
+        out.push(if start == NONE || end == NONE { .None } else { .Some((start, end)) })
+    }
+    out
+}
+
+/// The offset after the character at `at`, or past the end of the text.
+priv fn after_char(text: str, at: u64) -> u64 {
+    if at < text.len() { at + std.text.decode_char(text, at).len } else { at + 1 }
+}
+
+priv fn is_anchored(p: Program) -> bool {
+    let at = p.start.to_u64()
+    while p.insts[at].op is .Nop | .Capture { at = p.insts[at].out.to_u64() }
+    p.insts[at].op is .BeginText
+}
+
+priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+/// Whether an instruction that matches no characters lets a thread go on.
+priv fn holds(op: InstOp, text: str, at: u64) -> bool {
+    match op {
+        .BeginText => at == 0
+        .EndText => at == text.len()
+        .BeginLine => at == 0 || text.byte(at - 1) == '\n'
+        .EndLine => at == text.len() || text.byte(at) == '\n'
+        .WordBoundary | .NoWordBoundary => {
+            let before = at > 0 && is_word(text.byte(at - 1))
+            let after = at < text.len() && is_word(text.byte(at))
+            (before != after) == (op is .WordBoundary)
+        }
+        _ => true
+    }
+}
+
+priv fn in_class(class: [Range], c: u32) -> bool {
+    let low: u64 = 0
+    let high = class.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if class[mid].hi < c { low = mid + 1 } else { high = mid }
+    }
+    low < class.len() && class[low].lo <= c
+}
+
+priv fn differs_in_case(a: u32, b: u32) -> bool {
+    let f = next_fold(a)
+    while f != a {
+        if f == b { return true }
+        f = next_fold(f)
+    }
+    false
+}
+
+/// Whether an instruction matches the character `c`.
+priv fn accepts(p: Program, inst: Inst, c: u32) -> bool {
+    match inst.op {
+        .Char => c == inst.arg
+        .FoldedChar => c == inst.arg || differs_in_case(inst.arg, c)
+        .Class => in_class(p.classes[inst.arg.to_u64()], c)
+        .AnyNotNewline => c != '\n'
+        .Any => true
+        _ => false
+    }
+}
+
+priv fn Queue.new(size: u64) -> Queue { Queue { entries: [], places: Vec.filled(size, 0) } }
+
+/// Adds an instruction, unless it is there, and reports whether it did.
+priv fn Queue.add(mut q: Queue, pc: u32) -> bool {
+    let place = q.places[pc.to_u64()].to_u64()
+    if place < q.entries.len() && q.entries[place].pc == pc { return false }
+    q.places[pc.to_u64()] = q.entries.len().to_u32()
+    q.entries.push(Entry { pc, thread: NONE })
+    true
+}
+
+priv fn Machine.new(size: u64, width: u64) -> Machine {
+    Machine { width, now: Queue.new(size), next: Queue.new(size), current: Vec.filled(width, NONE), best: Vec.filled(width, NONE) }
+}
+
+/// Makes a thread with the slots in `current`.
+priv fn Machine.spawn(mut m: Machine) -> u64 {
+    if m.width == 0 { return 0 }
+    if m.free.try_pop() is .Some(thread) {
+        for k in 0..m.width { m.slots[thread * m.width + k] = m.current[k] }
+        return thread
+    }
+    m.slots.append_copy(m.current)
+    m.slots.len() / m.width - 1
+}
+
+/// Follows instructions from `pc` until they match a character or the end of
+/// the pattern, and has a thread wait at each of those in `next`.
+priv fn Machine.follow(mut m: Machine, p: Program, pc: u32, text: str, at: u64) {
+    m.steps.push(.Visit(pc))
+    while m.steps.try_pop() is .Some(step) {
+        match step {
+            .Restore { slot, offset } => { m.current[slot] = offset }
+            .Visit(pc) => {
+                if !m.next.add(pc) { continue }
+                let inst = p.insts[pc.to_u64()]
+                match inst.op {
+                    .Alt => {
+                        m.steps.push(.Visit(inst.arg))
+                        m.steps.push(.Visit(inst.out))
+                    }
+                    .Capture => {
+                        let slot = inst.arg.to_u64()
+                        if slot < m.width {
+                            m.steps.push(.Restore { slot, offset: m.current[slot] })
+                            m.current[slot] = at
+                        }
+                        m.steps.push(.Visit(inst.out))
+                    }
+                    .Match | .Char | .FoldedChar | .Class | .AnyNotNewline | .Any => {
+                        let place = m.next.entries.len() - 1
+                        m.next.entries[place].thread = m.spawn()
+                    }
+                    .Fail => {}
+                    _ => {
+                        if holds(inst.op, text, at) { m.steps.push(.Visit(inst.out)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Finds the first match that begins at or after `from`, and leaves its slots
+/// in `best`.
+priv fn Machine.search(mut m: Machine, r: Regex, text: str, from: u64) -> bool {
+    let p = r.program
+    m.now.entries.clear()
+    m.next.entries.clear()
+    m.slots.clear()
+    m.free.clear()
+    let matched = false
+    let at = from
+    while at <= text.len() {
+        // The threads at `at` are in `next`, and one that begins a match here
+        // comes after them.
+        if !matched && (at == 0 || !r.anchored) {
+            for k in 0..m.width { m.current[k] = NONE }
+            if m.width > 0 { m.current[0] = at }
+            m.follow(p, p.start, text, at)
+        }
+        if m.next.entries.is_empty() && (matched || r.anchored) { break }
+        std.mem.swap(mut m.now, mut m.next)
+        m.next.entries.clear()
+
+        let after = after_char(text, at)
+        let c: u32 = if at < text.len() { std.text.decode_char(text, at).c } else { 0 }
+        for k in 0..m.now.entries.len() {
+            let entry = m.now.entries[k]
+            if entry.thread == NONE { continue }
+            let inst = p.insts[entry.pc.to_u64()]
+            if inst.op is .Match {
+                if m.width == 0 { return true }
+                for s in 0..m.width { m.best[s] = m.slots[entry.thread * m.width + s] }
+                m.best[1] = at
+                matched = true
+                // The threads that are left come second to this match.
+                for j in k + 1..m.now.entries.len() {
+                    if m.now.entries[j].thread != NONE { m.free.push(m.now.entries[j].thread) }
+                }
+                break
+            }
+            if at < text.len() && accepts(p, inst, c) {
+                for s in 0..m.width { m.current[s] = m.slots[entry.thread * m.width + s] }
+                m.follow(p, inst.out, text, after)
+            }
+            m.free.push(entry.thread)
+        }
+        at = after
+    }
+    matched
+}

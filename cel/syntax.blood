@@ -1,0 +1,1139 @@
+namespace cel.syntax
+
+// A parser for CEL's grammar that follows the one ANTLR generates for cel-go
+// rule by rule. The state numbers it sets are those of the network in
+// `cel.atn`, which decides between alternatives and says what was expected
+// when the text matches none.
+
+const RULE_START: u64 = 0
+const RULE_EXPR: u64 = 1
+const RULE_OR: u64 = 2
+const RULE_AND: u64 = 3
+pub const RULE_RELATION: u64 = 4
+pub const RULE_CALC: u64 = 5
+pub const RULE_UNARY: u64 = 6
+pub const RULE_MEMBER: u64 = 7
+pub const RULE_PRIMARY: u64 = 8
+const RULE_EXPR_LIST: u64 = 9
+const RULE_LIST_INIT: u64 = 10
+const RULE_FIELDS: u64 = 11
+const RULE_OPT_FIELD: u64 = 12
+const RULE_ENTRIES: u64 = 13
+pub const RULE_ESCAPE_IDENT: u64 = 14
+const RULE_OPT_EXPR: u64 = 15
+pub const RULE_LITERAL: u64 = 16
+const RULE_COUNT: u64 = 17
+
+const MAX_SYNTAX_ERRORS: u64 = 100
+const MAX_RECOVERY_TOKENS: u64 = 256
+
+/// The tokens an expression can start with, as a bit for each type.
+const EXPR_START: u64 = 135762105344
+/// Those, or `?`.
+const OPT_EXPR_START: u64 = 135763153920
+/// `?` or a field name.
+const FIELD_START: u64 = 206159478784
+const RELATION_OPS: u64 = 254
+const PRODUCT_OPS: u64 = 58720256
+const SUM_OPS: u64 = 4456448
+
+/// Which alternative of its rule a [Node] matched.
+@derive(Copy, Eq, Show)
+pub enum Form {
+    /// The rule has one alternative, or none matched.
+    Plain
+    MemberExpr
+    LogicalNot
+    Negate
+    PrimaryExpr
+    Select
+    MemberCall
+    Index
+    Ident
+    GlobalCall
+    Nested
+    CreateList
+    CreateMap
+    CreateMessage
+    ConstantLiteral
+    Int
+    Uint
+    Double
+    Text
+    Bytes
+    True
+    False
+    Null
+    SimpleIdent
+    EscapedIdent
+}
+
+/// A token that whitespace and comments are not among.
+@derive(Copy)
+pub struct Tok {
+    pub kind: i64
+    pub start: u64
+    pub end: u64
+    /// Its index among all tokens.
+    at: u64
+    /// Whether the parser made it up to stand for one left out.
+    pub missing: bool = false
+}
+
+@derive(Copy)
+struct Child {
+    is_node: bool
+    index: u64
+}
+
+/// A matched rule. Tokens and nodes are indices into [Tree], or [NONE].
+pub struct Node {
+    pub rule: u64
+    pub form: Form = .Plain
+    pub start: u64
+    children: Vec<Child> = []
+    pub op: i64 = -1
+    /// The `?` that makes a selection, element or field optional.
+    pub opt: i64 = -1
+    /// The identifier or literal.
+    pub id: i64 = -1
+    pub dot: i64 = -1
+    pub sign: i64 = -1
+    /// The operand, arguments, entries, elements or index in the brackets.
+    pub inner: i64 = -1
+    pub ops: Vec<u64> = []
+    pub parts: Vec<u64> = []
+    pub values: Vec<u64> = []
+}
+
+pub const NONE: i64 = -1
+
+pub struct Tree {
+    pub source: cel.lex.Source
+    pub line_starts: Vec<u64>
+    pub toks: Vec<Tok>
+    pub nodes: Vec<Node>
+}
+
+/// Stops the parse.
+struct Halt { }
+
+/// Abandons a rule because of [Parser.fault].
+struct Failed { }
+
+enum Fault {
+    NoViableAlternative { from: u64, offending: u64 }
+    Mismatch { offending: u64 }
+}
+
+/// A parser, which keeps what it learns about the grammar from one text to the
+/// next.
+pub struct Parser {
+    sim: cel.atn.Sim
+    pub tree: Tree
+    pub issues: cel.ast.Issues
+    all: Vec<cel.lex.Token>
+    kinds: Vec<i64>
+    unrecognized: Vec<cel.lex.Unrecognized>
+    /// How many of `unrecognized` have been reported.
+    noticed: u64
+    pos: u64
+    state: u64
+    node: u64
+    callers: Vec<u64>
+    precedence: Vec<i64>
+    depth: Vec<u64>
+    fault: Fault
+    recovering: bool
+    recovered_at: i64
+    recovered_states: Vec<u64>
+    recoveries: u64
+    syntax_errors: u64
+    /// How deeply rules can nest, and how many times to resume after an error.
+    max_depth: u64
+    max_recoveries: u64
+}
+
+priv fn empty_tree() -> Tree { Tree { source: cel.lex.Source.new(""), line_starts: [], toks: [], nodes: [] } }
+
+pub fn Parser.new() -> Parser {
+    Parser {
+        sim: cel.atn.Sim.new(), tree: empty_tree(), issues: cel.ast.Issues {}, all: [], kinds: [], unrecognized: [], noticed: 0
+        pos: 0, state: 0, node: 0, callers: [], precedence: [], depth: [], fault: .Mismatch(0), recovering: false
+        recovered_at: -1, recovered_states: [], recoveries: 0, syntax_errors: 0, max_depth: 0, max_recoveries: 0
+    }
+}
+
+/// The offsets lines after the first start at, with one past the end of the
+/// text last.
+priv fn line_starts(s: cel.lex.Source) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.runes.len() {
+        if s.runes[i] == '\n' { out.push(i + 1) }
+    }
+    out.push(s.runes.len() + 1)
+    out
+}
+
+/// Parses `text` into [Parser.tree], leaving what is wrong with it in
+/// [Parser.issues]. Answers the root expression, or nothing if parsing was
+/// given up on.
+pub fn Parser.parse(mut p: Parser, text: str, max_depth: u64, max_recoveries: u64) -> Option<u64> {
+    let source = cel.lex.Source.new(text)
+    let lexed = cel.lex.lex(source)
+    let toks: Vec<Tok> = []
+    let kinds: Vec<i64> = []
+    for i in 0..lexed.tokens.len() {
+        let t = lexed.tokens[i]
+        if t.kind == cel.lex.WHITESPACE || t.kind == cel.lex.COMMENT { continue }
+        toks.push(Tok { kind: t.kind, start: t.start, end: t.end, at: i })
+        kinds.push(t.kind)
+    }
+    let size = source.runes.len()
+    toks.push(Tok { kind: cel.lex.EOF, start: size, end: size, at: lexed.tokens.len() })
+    kinds.push(cel.lex.EOF)
+    let starts = line_starts(source)
+    p.tree = Tree { source, line_starts: starts, toks, nodes: [] }
+    p.issues = cel.ast.Issues {}
+    p.all = lexed.tokens
+    p.kinds = kinds
+    p.unrecognized = lexed.errors
+    p.noticed = 0
+    p.pos = 0
+    p.state = 0
+    p.node = 0
+    p.callers = []
+    p.precedence = [0]
+    p.depth = Vec.filled<u64>(RULE_COUNT, 0)
+    end_recovery(mut p)
+    p.recoveries = 0
+    p.syntax_errors = 0
+    p.max_depth = max_depth
+    p.max_recoveries = max_recoveries
+    let root = start(mut p) catch { Halt {} => return .None }
+    .Some(root)
+}
+
+// ---------------------------------------------------------------------------
+// Text
+
+const LITERAL_NAMES: [str; 29] = [
+    "", "'=='", "'!='", "'in'", "'<'", "'<='", "'>='", "'>'", "'&&'", "'||'", "'['", "']'", "'{'", "'}'", "'('", "')'"
+    "'.'", "','", "'-'", "'!'", "'?'", "':'", "'+'", "'*'", "'/'", "'%'", "'true'", "'false'", "'null'"
+]
+
+const SYMBOLIC_NAMES: [str; 9] = [
+    "WHITESPACE", "COMMENT", "NUM_FLOAT", "NUM_INT", "NUM_UINT", "STRING", "BYTES", "IDENTIFIER", "ESC_IDENTIFIER"
+]
+
+priv fn token_name(t: i64) -> str {
+    if t == cel.lex.EOF { return "<EOF>" }
+    let i = t.to_u64()
+    if i < 29 { LITERAL_NAMES[i].clone() } else { SYMBOLIC_NAMES[i - 29].clone() }
+}
+
+priv fn describe(set: cel.atn.Tokens) -> str {
+    let members = set.members()
+    if members.len() == 1 { return token_name(members[0]) }
+    let out: str = "{"
+    for i in 0..members.len() {
+        if i > 0 { out.push(", ") }
+        out.push(token_name(members[i]))
+    }
+    out.push("}")
+    out
+}
+
+priv fn quote(s: str) -> str {
+    let shown = s.replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+    "'$shown'"
+}
+
+pub fn Tree.text(t: Tree, tok: u64) -> str {
+    let k = t.toks[tok]
+    if k.missing {
+        if k.kind == cel.lex.EOF { return "<missing EOF>" }
+        if k.kind < 29 { return "<missing ${token_name(k.kind)}>" }
+        return "<missing undefined>"
+    }
+    if k.kind == cel.lex.EOF { return "<EOF>" }
+    t.source.slice(k.start, k.end)
+}
+
+/// The length in bytes of the tokens under a node.
+pub fn Tree.text_len(t: Tree, node: u64) -> u64 {
+    let n: u64 = 0
+    for c in t.nodes[node].children {
+        n += if c.is_node { t.text_len(c.index) } else { t.text(c.index).len() }
+    }
+    n
+}
+
+/// The `nth` node of a rule directly under a node, or [NONE].
+pub fn Tree.child(t: Tree, node: u64, rule: u64, nth: u64) -> i64 {
+    let seen: u64 = 0
+    for c in t.nodes[node].children {
+        if !c.is_node || t.nodes[c.index].rule != rule { continue }
+        if seen == nth { return c.index.to_i64() }
+        seen += 1
+    }
+    NONE
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+
+priv fn syntax_error(mut p: Parser, offset: u64, message: str) fails { Halt } {
+    // CEL places the end of an empty text before its start.
+    let empty = p.tree.source.runes.is_empty()
+    let at = cel.ast.locate(p.tree.line_starts, if empty { -1 } else { offset.to_i64() })
+    if p.syntax_errors >= MAX_SYNTAX_ERRORS {
+        p.issues.add(0, at, "Syntax error: More than $MAX_SYNTAX_ERRORS syntax errors")
+        fail Halt {}
+    }
+    p.syntax_errors += 1
+    p.issues.add(0, at, "Syntax error: $message")
+}
+
+/// Reports the text before token `i` that is not a token.
+priv fn notice(mut p: Parser, i: u64) fails { Halt } {
+    if i >= p.kinds.len() { return }
+    while p.noticed < p.unrecognized.len() && p.unrecognized[p.noticed].start < p.tree.toks[i].start {
+        let e = p.unrecognized[p.noticed]
+        p.noticed += 1
+        let text = p.tree.source.slice(e.start, e.end)
+        syntax_error(mut p, e.start, "token recognition error at: '$text'")?
+    }
+}
+
+priv fn error_at_token(mut p: Parser, tok: u64, message: str) fails { Halt } {
+    let offset = p.tree.toks[tok].start
+    syntax_error(mut p, offset, message)?
+}
+
+const NO_VIABLE: str = "no viable alternative at input "
+
+/// Says that a literal cannot be a field name, where a dot and `true`, `false`
+/// or `null` is all that was read.
+priv fn no_viable(input: str) -> str {
+    for word in ["true", "false", "null"] {
+        if input.len() > word.len() && input.ends_with(word) {
+            let first = std.text.decode_char(input, 0)
+            let c: u32 = first.c
+            if first.len + word.len() == input.len() && c != '\n' { return "mismatched input '$word' expecting IDENTIFIER" }
+        }
+    }
+    let shown = quote(input)
+    "$NO_VIABLE$shown"
+}
+
+priv fn expected(mut p: Parser) -> cel.atn.Tokens { p.sim.expected(p.state, p.callers) }
+
+priv fn report_fault(mut p: Parser) fails { Halt } {
+    if p.recovering { return }
+    p.recovering = true
+    match p.fault.clone() {
+        .NoViableAlternative { from, offending } => {
+            let input: str = ""
+            if p.tree.toks[from].kind == cel.lex.EOF {
+                input = "<EOF>"
+            } else {
+                for i in p.tree.toks[from].at..p.tree.toks[offending].at + 1 {
+                    if i >= p.all.len() { break }
+                    let t = p.all[i]
+                    input.push(p.tree.source.slice(t.start, t.end))
+                }
+            }
+            error_at_token(mut p, offending, no_viable(input))?
+        }
+        .Mismatch(offending) => {
+            let shown = quote(p.tree.text(offending))
+            let wanted = describe(expected(mut p))
+            error_at_token(mut p, offending, "mismatched input $shown expecting $wanted")?
+        }
+    }
+}
+
+priv fn report_unwanted(mut p: Parser) fails { Halt } {
+    if p.recovering { return }
+    p.recovering = true
+    let pos = p.pos
+    let shown = quote(p.tree.text(pos))
+    let wanted = describe(expected(mut p))
+    error_at_token(mut p, pos, "extraneous input $shown expecting $wanted")?
+}
+
+priv fn end_recovery(mut p: Parser) {
+    p.recovering = false
+    p.recovered_at = -1
+    p.recovered_states = []
+}
+
+priv fn count_recovery(mut p: Parser) fails { Halt } {
+    if p.recoveries == p.max_recoveries {
+        let pos = p.pos
+        error_at_token(mut p, pos, "error recovery attempt limit exceeded: ${p.max_recoveries}")?
+        fail Halt {}
+    }
+    p.recoveries += 1
+}
+
+/// Reports the fault that ended a rule, and skips to a token that something
+/// around the rule can carry on from.
+priv fn recover(mut p: Parser) fails { Halt } {
+    report_fault(mut p)?
+    count_recovery(mut p)?
+    let skipped: u64 = 0
+    if p.recovered_at == p.pos.to_i64() && p.recovered_states.contains(p.state) {
+        consume(mut p)?
+        skipped += 1
+    }
+    p.recovered_at = p.pos.to_i64()
+    p.recovered_states.push(p.state)
+    let follow = p.sim.recovery_set(p.callers)
+    while la(p) != cel.lex.EOF && !follow.has(la(p)) {
+        if skipped >= MAX_RECOVERY_TOKENS {
+            p.issues.add(0, cel.ast.NOWHERE, "error recovery token lookahead limit exceeded: $MAX_RECOVERY_TOKENS")
+            fail Halt {}
+        }
+        consume(mut p)?
+        skipped += 1
+    }
+}
+
+/// Drops the current token if the one after it is what was expected.
+priv fn delete_token(mut p: Parser) -> bool fails { Halt } {
+    let next = if la(p) == cel.lex.EOF { p.pos } else { p.pos + 1 }
+    notice(mut p, next)?
+    if !expected(mut p).has(p.kinds[next]) { return false }
+    report_unwanted(mut p)?
+    consume(mut p)?
+    end_recovery(mut p)
+    true
+}
+
+priv fn insert_token(mut p: Parser) -> Option<u64> fails { Halt } {
+    let after = p.sim.tokens_after(p.state, p.callers)
+    if !after.has(la(p)) { return .None }
+    let wanted = expected(mut p)
+    let pos = p.pos
+    if !p.recovering {
+        p.recovering = true
+        let shown = quote(p.tree.text(pos))
+        error_at_token(mut p, pos, "missing ${describe(wanted)} at $shown")?
+    }
+    let near = p.tree.toks[if la(p) == cel.lex.EOF && pos > 0 { pos - 1 } else { pos }]
+    p.tree.toks.push(Tok { kind: wanted.members()[0], start: near.start, end: near.start, at: 0, missing: true })
+    .Some(p.tree.toks.len() - 1)
+}
+
+priv fn mismatch<T>(mut p: Parser) -> T fails { Failed } {
+    p.fault = .Mismatch(p.pos)
+    fail Failed {}
+}
+
+priv fn recover_inline(mut p: Parser) -> u64 fails { Halt, Failed } {
+    count_recovery(mut p)?
+    if delete_token(mut p)? {
+        let matched = p.pos
+        consume(mut p)?
+        return matched
+    }
+    if insert_token(mut p)? is .Some(made) { return made }
+    mismatch(mut p)?
+}
+
+/// Checks that the current token can come next, before a choice or loop.
+priv fn sync(mut p: Parser, state: u64) fails { Halt, Failed } {
+    p.state = state
+    if p.recovering { return }
+    let next = p.sim.next_tokens(state)
+    if next.has(cel.atn.EPSILON) || next.has(la(p)) { return }
+    match p.sim.role(state) {
+        .Choice => {
+            if delete_token(mut p)? { return }
+            mismatch(mut p)?
+        }
+        .LoopBack => {
+            report_unwanted(mut p)?
+            let follow = expected(mut p).union(p.sim.recovery_set(p.callers))
+            while la(p) != cel.lex.EOF && !follow.has(la(p)) { consume(mut p)? }
+        }
+        .Other => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Matching
+
+priv fn la(p: Parser) -> i64 { p.kinds[p.pos] }
+
+priv fn la_in(p: Parser, set: u64) -> bool {
+    let t = la(p)
+    t >= 0 && (set >> t.to_u64()) & 1 == 1
+}
+
+priv fn consume(mut p: Parser) fails { Halt } {
+    let tok = p.pos
+    if la(p) != cel.lex.EOF {
+        p.pos += 1
+        let pos = p.pos
+        notice(mut p, pos)?
+    }
+    let node = p.node
+    p.tree.nodes[node].children.push(Child { is_node: false, index: tok })
+}
+
+priv fn expect(mut p: Parser, state: u64, kind: i64) -> u64 fails { Halt, Failed } {
+    p.state = state
+    if la(p) == kind {
+        let tok = p.pos
+        end_recovery(mut p)
+        consume(mut p)?
+        return tok
+    }
+    let tok = recover_inline(mut p)?
+    if p.tree.toks[tok].missing {
+        let node = p.node
+        p.tree.nodes[node].children.push(Child { is_node: false, index: tok })
+    }
+    tok
+}
+
+priv fn expect_one_of(mut p: Parser, state: u64, set: u64) -> u64 fails { Halt, Failed } {
+    p.state = state
+    if !la_in(p, set) { return recover_inline(mut p)? }
+    let tok = p.pos
+    end_recovery(mut p)
+    consume(mut p)?
+    tok
+}
+
+priv fn predict(mut p: Parser, decision: u64) -> i64 fails { Halt, Failed } {
+    let precedence = p.precedence[p.precedence.len() - 1]
+    let from = p.pos
+    let outcome = p.sim.predict(decision, p.kinds, from, precedence, p.callers)
+    for i in from + 1..p.sim.reached + 1 { notice(mut p, i)? }
+    if outcome.alt == cel.atn.INVALID_ALT {
+        p.fault = .NoViableAlternative { from, offending: outcome.stopped_at }
+        fail Failed {}
+    }
+    outcome.alt
+}
+
+// ---------------------------------------------------------------------------
+// Rules
+
+/// What to return to once a rule ends.
+@derive(Copy)
+struct Frame {
+    rule: u64
+    outer: u64
+}
+
+priv fn deepen(mut p: Parser, rule: u64) fails { Halt } {
+    p.depth[rule] += 1
+    if p.depth[rule] > p.max_depth {
+        p.issues.add(0, cel.ast.NOWHERE, "expression recursion limit exceeded: ${p.max_depth}")
+        fail Halt {}
+    }
+}
+
+priv fn rise(mut p: Parser, rule: u64) {
+    if p.depth[rule] > 0 { p.depth[rule] -= 1 }
+}
+
+priv fn new_node(mut p: Parser, rule: u64, start: u64) -> u64 {
+    p.tree.nodes.push(Node { rule, start })
+    p.tree.nodes.len() - 1
+}
+
+priv fn attach(mut p: Parser, outer: u64, node: u64) { p.tree.nodes[outer].children.push(Child { is_node: true, index: node }) }
+
+/// Starts a rule whose first state is twice its number.
+priv fn enter(mut p: Parser, rule: u64) -> Frame fails { Halt } {
+    let frame = Frame { rule, outer: p.node }
+    p.callers.push(p.state)
+    p.state = rule * 2
+    let start = p.pos
+    p.node = new_node(mut p, rule, start)
+    let node = p.node
+    attach(mut p, frame.outer, node)
+    deepen(mut p, rule)?
+    frame
+}
+
+priv fn leave(mut p: Parser, frame: Frame) -> u64 {
+    let node = p.node
+    rise(mut p, frame.rule)
+    p.state = p.callers[p.callers.len() - 1]
+    p.callers.truncate(p.callers.len() - 1)
+    p.node = frame.outer
+    node
+}
+
+/// Starts a left-recursive rule, which [unroll] ends.
+priv fn enter_recursive(mut p: Parser, rule: u64, precedence: i64) -> Frame fails { Halt } {
+    let frame = Frame { rule, outer: p.node }
+    p.callers.push(p.state)
+    p.state = rule * 2
+    p.precedence.push(precedence)
+    let start = p.pos
+    p.node = new_node(mut p, rule, start)
+    deepen(mut p, rule)?
+    frame
+}
+
+/// Makes what a left-recursive rule has matched the first child of a new node.
+priv fn wrap(mut p: Parser, form: Form) -> u64 fails { Halt } {
+    let inner = p.node
+    let rule = p.tree.nodes[inner].rule
+    let start = p.tree.nodes[inner].start
+    let node = new_node(mut p, rule, start)
+    p.tree.nodes[node].form = form
+    p.node = node
+    attach(mut p, node, inner)
+    deepen(mut p, rule)?
+    node
+}
+
+priv fn unroll(mut p: Parser, frame: Frame) -> u64 {
+    let node = p.node
+    p.precedence.truncate(p.precedence.len() - 1)
+    p.callers.truncate(p.callers.len() - 1)
+    rise(mut p, frame.rule)
+    p.node = frame.outer
+    attach(mut p, frame.outer, node)
+    node
+}
+
+/// Settles which alternative the current rule is matching.
+priv fn become(mut p: Parser, form: Form) -> u64 {
+    let node = p.node
+    p.tree.nodes[node].form = form
+    p.tree.nodes[node].children = []
+    node
+}
+
+priv fn start(mut p: Parser) -> u64 fails { Halt } {
+    p.node = new_node(mut p, RULE_START, 0)
+    notice(mut p, 0)?
+    deepen(mut p, RULE_START)?
+    p.state = 34
+    let e = expr(mut p)?
+    let _ = expect(mut p, 35, cel.lex.EOF) catch {
+        Failed {} => {
+            recover(mut p)?
+            0u64
+        }
+        _ => ?
+    }
+    e
+}
+
+priv fn expr(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_EXPR)?
+    expr_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn expr_body(mut p: Parser) fails { Halt, Failed } {
+    let n = p.node
+    p.state = 37
+    let e = conditional_or(mut p)?
+    p.tree.nodes[n].parts.push(e)
+    sync(mut p, 43)?
+    if la(p) != cel.lex.QUESTIONMARK { return }
+    p.tree.nodes[n].op = expect(mut p, 38, cel.lex.QUESTIONMARK)?.to_i64()
+    p.state = 39
+    let yes = conditional_or(mut p)?
+    p.tree.nodes[n].parts.push(yes)
+    let _ = expect(mut p, 40, cel.lex.COLON)?
+    p.state = 41
+    let no = expr(mut p)?
+    p.tree.nodes[n].parts.push(no)
+}
+
+priv fn conditional_or(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_OR)?
+    or_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn or_body(mut p: Parser) fails { Halt, Failed } {
+    let n = p.node
+    p.state = 45
+    let e = conditional_and(mut p)?
+    p.tree.nodes[n].parts.push(e)
+    sync(mut p, 50)?
+    while la(p) == cel.lex.LOGICAL_OR {
+        let op = expect(mut p, 46, cel.lex.LOGICAL_OR)?
+        p.tree.nodes[n].ops.push(op)
+        p.state = 47
+        let next = conditional_and(mut p)?
+        p.tree.nodes[n].parts.push(next)
+        sync(mut p, 52)?
+    }
+}
+
+priv fn conditional_and(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_AND)?
+    and_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn and_body(mut p: Parser) fails { Halt, Failed } {
+    let n = p.node
+    p.state = 53
+    let e = relation(mut p, 0)?
+    p.tree.nodes[n].parts.push(e)
+    sync(mut p, 58)?
+    while la(p) == cel.lex.LOGICAL_AND {
+        let op = expect(mut p, 54, cel.lex.LOGICAL_AND)?
+        p.tree.nodes[n].ops.push(op)
+        p.state = 55
+        let next = relation(mut p, 0)?
+        p.tree.nodes[n].parts.push(next)
+        sync(mut p, 60)?
+    }
+}
+
+priv fn relation(mut p: Parser, precedence: i64) -> u64 fails { Halt } {
+    let frame = enter_recursive(mut p, RULE_RELATION, precedence)?
+    relation_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    unroll(mut p, frame)
+}
+
+priv fn relation_body(mut p: Parser) fails { Halt, Failed } {
+    p.state = 62
+    let _ = calc(mut p, 0)?
+    sync(mut p, 69)?
+    while predict(mut p, 3)? == 1 {
+        rise(mut p, RULE_RELATION)
+        let n = wrap(mut p, .Plain)?
+        p.tree.nodes[n].op = expect_one_of(mut p, 65, RELATION_OPS)?.to_i64()
+        p.state = 66
+        let _ = relation(mut p, 2)?
+        sync(mut p, 71)?
+    }
+}
+
+priv fn calc(mut p: Parser, precedence: i64) -> u64 fails { Halt } {
+    let frame = enter_recursive(mut p, RULE_CALC, precedence)?
+    calc_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    unroll(mut p, frame)
+}
+
+priv fn calc_body(mut p: Parser) fails { Halt, Failed } {
+    p.state = 73
+    let _ = unary(mut p)?
+    sync(mut p, 83)?
+    while predict(mut p, 5)? == 1 {
+        rise(mut p, RULE_CALC)
+        sync(mut p, 81)?
+        let product = predict(mut p, 4)? == 1
+        let n = wrap(mut p, .Plain)?
+        let op = if product { expect_one_of(mut p, 76, PRODUCT_OPS)? } else { expect_one_of(mut p, 79, SUM_OPS)? }
+        p.tree.nodes[n].op = op.to_i64()
+        p.state = if product { 77 } else { 80 }
+        let _ = calc(mut p, if product { 3 } else { 2 })?
+        sync(mut p, 85)?
+    }
+}
+
+priv fn unary(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_UNARY)?
+    unary_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn unary_body(mut p: Parser) fails { Halt, Failed } {
+    sync(mut p, 99)?
+    let alt = predict(mut p, 8)?
+    if alt == 1 {
+        let _ = become(mut p, .MemberExpr)
+        p.state = 86
+    } else if alt == 2 {
+        let n = become(mut p, .LogicalNot)
+        sync(mut p, 88)?
+        loop {
+            let op = expect(mut p, 87, cel.lex.EXCLAM)?
+            p.tree.nodes[n].ops.push(op)
+            sync(mut p, 90)?
+            if la(p) != cel.lex.EXCLAM { break }
+        }
+        p.state = 92
+    } else {
+        let n = become(mut p, .Negate)
+        sync(mut p, 94)?
+        loop {
+            let op = expect(mut p, 93, cel.lex.MINUS)?
+            p.tree.nodes[n].ops.push(op)
+            sync(mut p, 96)?
+            if predict(mut p, 7)? != 1 { break }
+        }
+        p.state = 98
+    }
+    let _ = member(mut p)?
+}
+
+priv fn member(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter_recursive(mut p, RULE_MEMBER, 0)?
+    member_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    unroll(mut p, frame)
+}
+
+priv fn member_body(mut p: Parser) fails { Halt, Failed } {
+    let _ = become(mut p, .PrimaryExpr)
+    p.state = 102
+    let _ = primary(mut p)?
+    sync(mut p, 128)?
+    while predict(mut p, 13)? == 1 {
+        rise(mut p, RULE_MEMBER)
+        sync(mut p, 126)?
+        let alt = predict(mut p, 12)?
+        if alt == 1 {
+            let n = wrap(mut p, .Select)?
+            p.tree.nodes[n].op = expect(mut p, 105, cel.lex.DOT)?.to_i64()
+            sync(mut p, 107)?
+            if la(p) == cel.lex.QUESTIONMARK { p.tree.nodes[n].opt = expect(mut p, 106, cel.lex.QUESTIONMARK)?.to_i64() }
+            p.state = 109
+            p.tree.nodes[n].id = escape_ident(mut p)?.to_i64()
+        } else if alt == 2 {
+            let n = wrap(mut p, .MemberCall)?
+            let _ = expect(mut p, 111, cel.lex.DOT)?
+            p.tree.nodes[n].id = expect(mut p, 112, cel.lex.IDENTIFIER)?.to_i64()
+            p.tree.nodes[n].op = expect(mut p, 113, cel.lex.LPAREN)?.to_i64()
+            sync(mut p, 115)?
+            if la_in(p, EXPR_START) {
+                p.state = 114
+                p.tree.nodes[n].inner = expr_list(mut p)?.to_i64()
+            }
+            let _ = expect(mut p, 117, cel.lex.RPAREN)?
+        } else {
+            let n = wrap(mut p, .Index)?
+            p.tree.nodes[n].op = expect(mut p, 119, cel.lex.LBRACKET)?.to_i64()
+            sync(mut p, 121)?
+            if la(p) == cel.lex.QUESTIONMARK { p.tree.nodes[n].opt = expect(mut p, 120, cel.lex.QUESTIONMARK)?.to_i64() }
+            p.state = 123
+            p.tree.nodes[n].inner = expr(mut p)?.to_i64()
+            let _ = expect(mut p, 124, cel.lex.RBRACKET)?
+        }
+        sync(mut p, 130)?
+    }
+}
+
+priv fn primary(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_PRIMARY)?
+    primary_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn leading_dot(mut p: Parser, n: u64, choice: u64, state: u64) fails { Halt, Failed } {
+    sync(mut p, choice)?
+    if la(p) == cel.lex.DOT { p.tree.nodes[n].dot = expect(mut p, state, cel.lex.DOT)?.to_i64() }
+}
+
+priv fn trailing_comma(mut p: Parser, choice: u64, state: u64) fails { Halt, Failed } {
+    sync(mut p, choice)?
+    if la(p) == cel.lex.COMMA { let _ = expect(mut p, state, cel.lex.COMMA)? }
+}
+
+priv fn primary_body(mut p: Parser) fails { Halt, Failed } {
+    sync(mut p, 184)?
+    let alt = predict(mut p, 25)?
+    if alt == 1 {
+        let n = become(mut p, .Ident)
+        leading_dot(mut p, n, 132, 131)?
+        p.tree.nodes[n].id = expect(mut p, 134, cel.lex.IDENTIFIER)?.to_i64()
+    } else if alt == 2 {
+        let n = become(mut p, .GlobalCall)
+        leading_dot(mut p, n, 136, 135)?
+        p.tree.nodes[n].id = expect(mut p, 138, cel.lex.IDENTIFIER)?.to_i64()
+        p.tree.nodes[n].op = expect(mut p, 139, cel.lex.LPAREN)?.to_i64()
+        sync(mut p, 141)?
+        if la_in(p, EXPR_START) {
+            p.state = 140
+            p.tree.nodes[n].inner = expr_list(mut p)?.to_i64()
+        }
+        let _ = expect(mut p, 143, cel.lex.RPAREN)?
+    } else if alt == 3 {
+        let n = become(mut p, .Nested)
+        let _ = expect(mut p, 144, cel.lex.LPAREN)?
+        p.state = 145
+        p.tree.nodes[n].inner = expr(mut p)?.to_i64()
+        let _ = expect(mut p, 146, cel.lex.RPAREN)?
+    } else if alt == 4 {
+        let n = become(mut p, .CreateList)
+        p.tree.nodes[n].op = expect(mut p, 148, cel.lex.LBRACKET)?.to_i64()
+        sync(mut p, 150)?
+        if la_in(p, OPT_EXPR_START) {
+            p.state = 149
+            p.tree.nodes[n].inner = list_init(mut p)?.to_i64()
+        }
+        trailing_comma(mut p, 153, 152)?
+        let _ = expect(mut p, 155, cel.lex.RBRACKET)?
+    } else if alt == 5 {
+        let n = become(mut p, .CreateMap)
+        p.tree.nodes[n].op = expect(mut p, 156, cel.lex.LBRACE)?.to_i64()
+        sync(mut p, 158)?
+        if la_in(p, OPT_EXPR_START) {
+            p.state = 157
+            p.tree.nodes[n].inner = map_entries(mut p)?.to_i64()
+        }
+        trailing_comma(mut p, 161, 160)?
+        let _ = expect(mut p, 163, cel.lex.RBRACE)?
+    } else if alt == 6 {
+        let n = become(mut p, .CreateMessage)
+        leading_dot(mut p, n, 165, 164)?
+        let first = expect(mut p, 167, cel.lex.IDENTIFIER)?
+        p.tree.nodes[n].parts.push(first)
+        sync(mut p, 172)?
+        while la(p) == cel.lex.DOT {
+            let _ = expect(mut p, 168, cel.lex.DOT)?
+            let next = expect(mut p, 169, cel.lex.IDENTIFIER)?
+            p.tree.nodes[n].parts.push(next)
+            sync(mut p, 174)?
+        }
+        p.tree.nodes[n].op = expect(mut p, 175, cel.lex.LBRACE)?.to_i64()
+        sync(mut p, 177)?
+        if la_in(p, FIELD_START) {
+            p.state = 176
+            p.tree.nodes[n].inner = field_inits(mut p)?.to_i64()
+        }
+        trailing_comma(mut p, 180, 179)?
+        let _ = expect(mut p, 182, cel.lex.RBRACE)?
+    } else {
+        let _ = become(mut p, .ConstantLiteral)
+        p.state = 183
+        let _ = literal(mut p)?
+    }
+}
+
+priv fn expr_list(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_EXPR_LIST)?
+    expr_list_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn expr_list_body(mut p: Parser) fails { Halt, Failed } {
+    let n = p.node
+    p.state = 186
+    let first = expr(mut p)?
+    p.tree.nodes[n].parts.push(first)
+    sync(mut p, 191)?
+    while la(p) == cel.lex.COMMA {
+        let _ = expect(mut p, 187, cel.lex.COMMA)?
+        p.state = 188
+        let next = expr(mut p)?
+        p.tree.nodes[n].parts.push(next)
+        sync(mut p, 193)?
+    }
+}
+
+priv fn list_init(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_LIST_INIT)?
+    list_init_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn list_init_body(mut p: Parser) fails { Halt, Failed } {
+    let n = p.node
+    p.state = 194
+    let first = opt_expr(mut p)?
+    p.tree.nodes[n].parts.push(first)
+    sync(mut p, 199)?
+    while predict(mut p, 27)? == 1 {
+        let _ = expect(mut p, 195, cel.lex.COMMA)?
+        p.state = 196
+        let next = opt_expr(mut p)?
+        p.tree.nodes[n].parts.push(next)
+        sync(mut p, 201)?
+    }
+}
+
+priv fn field_inits(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_FIELDS)?
+    field_inits_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn field_inits_body(mut p: Parser) fails { Halt, Failed } {
+    field_init(mut p, 202)?
+    sync(mut p, 212)?
+    while predict(mut p, 28)? == 1 {
+        let _ = expect(mut p, 205, cel.lex.COMMA)?
+        field_init(mut p, 206)?
+        sync(mut p, 214)?
+    }
+}
+
+/// Matches `name: value`, from the first of three consecutive states.
+priv fn field_init(mut p: Parser, state: u64) fails { Halt, Failed } {
+    let n = p.node
+    p.state = state
+    let field = opt_field(mut p)?
+    p.tree.nodes[n].parts.push(field)
+    let colon = expect(mut p, state + 1, cel.lex.COLON)?
+    p.tree.nodes[n].ops.push(colon)
+    p.state = state + 2
+    let value = expr(mut p)?
+    p.tree.nodes[n].values.push(value)
+}
+
+priv fn opt_field(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_OPT_FIELD)?
+    opt_field_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn opt_field_body(mut p: Parser) fails { Halt, Failed } {
+    let n = p.node
+    sync(mut p, 216)?
+    if la(p) == cel.lex.QUESTIONMARK { p.tree.nodes[n].opt = expect(mut p, 215, cel.lex.QUESTIONMARK)?.to_i64() }
+    p.state = 218
+    let _ = escape_ident(mut p)?
+}
+
+priv fn map_entries(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_ENTRIES)?
+    map_entries_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn map_entries_body(mut p: Parser) fails { Halt, Failed } {
+    map_entry(mut p, 220)?
+    sync(mut p, 230)?
+    while predict(mut p, 30)? == 1 {
+        let _ = expect(mut p, 223, cel.lex.COMMA)?
+        map_entry(mut p, 224)?
+        sync(mut p, 232)?
+    }
+}
+
+/// Matches `key: value`, from the first of three consecutive states.
+priv fn map_entry(mut p: Parser, state: u64) fails { Halt, Failed } {
+    let n = p.node
+    p.state = state
+    let key = opt_expr(mut p)?
+    p.tree.nodes[n].parts.push(key)
+    let colon = expect(mut p, state + 1, cel.lex.COLON)?
+    p.tree.nodes[n].ops.push(colon)
+    p.state = state + 2
+    let value = expr(mut p)?
+    p.tree.nodes[n].values.push(value)
+}
+
+priv fn escape_ident(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_ESCAPE_IDENT)?
+    escape_ident_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn escape_ident_body(mut p: Parser) fails { Halt, Failed } {
+    sync(mut p, 235)?
+    if la(p) == cel.lex.IDENTIFIER {
+        let n = become(mut p, .SimpleIdent)
+        p.tree.nodes[n].id = expect(mut p, 233, cel.lex.IDENTIFIER)?.to_i64()
+    } else if la(p) == cel.lex.ESC_IDENTIFIER {
+        let n = become(mut p, .EscapedIdent)
+        p.tree.nodes[n].id = expect(mut p, 234, cel.lex.ESC_IDENTIFIER)?.to_i64()
+    } else {
+        p.fault = .NoViableAlternative { from: p.pos, offending: p.pos }
+        fail Failed {}
+    }
+}
+
+priv fn opt_expr(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_OPT_EXPR)?
+    opt_expr_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn opt_expr_body(mut p: Parser) fails { Halt, Failed } {
+    let n = p.node
+    sync(mut p, 238)?
+    if la(p) == cel.lex.QUESTIONMARK { p.tree.nodes[n].opt = expect(mut p, 237, cel.lex.QUESTIONMARK)?.to_i64() }
+    p.state = 240
+    p.tree.nodes[n].inner = expr(mut p)?.to_i64()
+}
+
+priv fn literal(mut p: Parser) -> u64 fails { Halt } {
+    let frame = enter(mut p, RULE_LITERAL)?
+    literal_body(mut p) catch {
+        Failed {} => recover(mut p)?
+        _ => ?
+    }
+    leave(mut p, frame)
+}
+
+priv fn number(mut p: Parser, form: Form, choice: u64, state: u64, kind: i64) fails { Halt, Failed } {
+    let n = become(mut p, form)
+    sync(mut p, choice)?
+    if la(p) == cel.lex.MINUS { p.tree.nodes[n].sign = expect(mut p, choice - 1, cel.lex.MINUS)?.to_i64() }
+    p.tree.nodes[n].id = expect(mut p, state, kind)?.to_i64()
+}
+
+priv fn constant(mut p: Parser, form: Form, state: u64, kind: i64) fails { Halt, Failed } {
+    let n = become(mut p, form)
+    p.tree.nodes[n].id = expect(mut p, state, kind)?.to_i64()
+}
+
+priv fn literal_body(mut p: Parser) fails { Halt, Failed } {
+    sync(mut p, 256)?
+    match predict(mut p, 35)? {
+        1 => number(mut p, .Int, 243, 245, cel.lex.NUM_INT)?
+        2 => constant(mut p, .Uint, 246, cel.lex.NUM_UINT)?
+        3 => number(mut p, .Double, 248, 250, cel.lex.NUM_FLOAT)?
+        4 => constant(mut p, .Text, 251, cel.lex.STRING)?
+        5 => constant(mut p, .Bytes, 252, cel.lex.BYTES)?
+        6 => constant(mut p, .True, 253, cel.lex.CEL_TRUE)?
+        7 => constant(mut p, .False, 254, cel.lex.CEL_FALSE)?
+        _ => constant(mut p, .Null, 255, cel.lex.NUL)?
+    }
+}

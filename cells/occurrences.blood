@@ -1,0 +1,199 @@
+namespace cells
+
+/// A name in an expression.
+pub struct Named {
+    pub name: str
+    /// Whether it is that of a function being called.
+    pub is_function: bool = false
+    /// The id of the comprehension that binds it, if one does.
+    pub binder: Option<i64> = .None
+}
+
+/// Whether a byte can be between tokens.
+fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+/// The name of a function whose parenthesis is at `open`, by its byte offsets.
+priv fn called_name(text: str, name: str, open: u64) -> Option<(u64, u64)> {
+    let end = std.num.min(open, text.len())
+    while end > 0 && is_blank(text.byte(end - 1)) { end -= 1 }
+    if end < name.len() || !text.is_char_boundary(end - name.len()) { return .None }
+    let start = end - name.len()
+    if text[start..end] != name || (start > 0 && is_word_byte(text.byte(start - 1))) { return .None }
+    .Some((start, end))
+}
+
+/// The name written at a byte offset, with the id of its expression, or of the
+/// comprehension for one that is bound there. The innermost, if there are more.
+priv fn name_within(d: Document, a: cel.ast.Ast, at: u64) -> Option<(str, i64, bool)> {
+    let out: Option<(str, i64, bool)> = .None
+    each_expr(a, a.root) { e =>
+        let id = a.exprs[e].id
+        if d.tokens.recorded(a, id) is .Some((start, end)) {
+            if call_of(a, e) is .Some(call) && operator_symbol(call.function).is_none() {
+                if called_name(d.text, call.function, start) is .Some((first, last)) && at >= first && at < last {
+                    out = .Some((call.function.clone(), id, true))
+                }
+            }
+            let is_inside = at >= start && at < end
+            if is_inside && ident_name(a, e) is .Some(name) { out = .Some((name, id, false)) }
+            if is_inside || start == end {
+                for x in declarations(a, e) {
+                    if d.tokens.written(a, a.exprs[x].id) is .Some((first, last)) && at >= first && at < last && ident_name(a, x) is .Some(name) {
+                        out = .Some((name, id, false))
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a name that no macro binds is one the environment declares, or
+/// starts the name of something it does: a type such as `int`, an enum value
+/// such as `google.protobuf.NullValue.NULL_VALUE`, or a function such as
+/// `math.greatest`.
+priv fn is_declared_elsewhere(env: cel.env.Env, a: cel.ast.Ast, name: str, id: i64) -> bool {
+    if is_type_or_value(env, name) { return true }
+    let found = false
+    each_expr(a, a.root) { e =>
+        if a.exprs[e].kind is .Select { .. } && root_id(a, e) == .Some(id) && qualified_name(a, e) is .Some(full) {
+            found = found || is_type_or_value(env, full) || env.is_variable(full)
+        }
+        if call_of(a, e) is .Some(call) && call.target is .Some(t) && root_id(a, t) == .Some(id) && qualified_name(a, t) is .Some(scope) {
+            found = found || env.functions.contains("$scope.${call.function}")
+        }
+    }
+    found
+}
+
+/// Whether the environment knows a name as a type or an enum value.
+pub fn is_type_or_value(env: cel.env.Env, name: str) -> bool { env.find_type(name).is_some() || env.schema.enum_values.contains(name) }
+
+/// Finds the name at a position, unless it is one that something other than the
+/// document's own expression decides on.
+pub fn name_at(d: Document, env: cel.env.Env, at: Position) -> Option<Named> {
+    let offset = offset_of(d.text, at)
+    if offset >= d.text.len() { return .None }
+    if d.ast is .Some(a) {
+        let (name, id, is_function) = name_within(d, a, offset)?
+        if is_function { return .Some(Named { name, is_function: true }) }
+        let is_binder = if find_expr(a, a.root, id) is .Some(e) { a.exprs[e].kind is .Fold(_) } else { false }
+        if is_binder { return .Some(Named { name, binder: .Some(id) }) }
+        let binder = bindings(a).lookup(id)
+        if binder.is_none() && is_declared_elsewhere(env, a, name, id) { return .None }
+        return .Some(Named { name, binder })
+    }
+    .None
+}
+
+/// The byte offsets of every place that a name refers to the same thing: where
+/// it is bound, if a macro does that, and then everywhere it is used.
+pub fn occurrences(d: Document, name: str, binder: Option<i64>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if d.ast is .Some(a) {
+        if binder is .Some(id) && find_expr(a, a.root, id) is .Some(e) {
+            for x in declarations(a, e) {
+                if ident_name(a, x) == .Some(name.clone()) && d.tokens.written(a, a.exprs[x].id) is .Some(r) && !out.contains(r) { out.push(r) }
+            }
+        }
+        let bound = bindings(a)
+        each_expr(a, a.root) { e =>
+            let id = a.exprs[e].id
+            // An expansion can have a name more than once.
+            if ident_name(a, e) == .Some(name.clone()) && bound.lookup(id) == binder && d.tokens.written(a, id) is .Some(r) && !out.contains(r) { out.push(r) }
+        }
+    }
+    out
+}
+
+priv fn ranges_of(d: Document, list: Vec<(u64, u64)>) -> Vec<Range> {
+    let out: Vec<Range> = []
+    for (start, end) in list { out.push(range_at(d.text, start, end)) }
+    out
+}
+
+/// Every place that refers to what the name at a position does.
+pub fn references(d: Document, env: cel.env.Env, at: Position) -> Vec<Range> {
+    let n = name_at(d, env, at) ?? return []
+    if n.is_function { return [] }
+    ranges_of(d, occurrences(d, n.name, n.binder))
+}
+
+/// Every occurrence of the name at a position, and whether it is where a macro
+/// binds the name.
+pub fn highlights(d: Document, env: cel.env.Env, at: Position) -> Vec<(Range, bool)> {
+    let n = name_at(d, env, at) ?? return []
+    let list = occurrences(d, n.name, n.binder)
+    let out: Vec<(Range, bool)> = []
+    for (start, end) in list {
+        let is_first = list.all({ o => start <= o.0 })
+        out.push((range_at(d.text, start, end), n.binder.is_some() && is_first))
+    }
+    out
+}
+
+/// Every occurrence of the name at a position, if a macro binds it.
+pub fn bound_occurrences(d: Document, env: cel.env.Env, at: Position) -> Vec<Range> {
+    let n = name_at(d, env, at) ?? return []
+    if n.binder.is_none() { return [] }
+    ranges_of(d, occurrences(d, n.name, n.binder))
+}
+
+/// Where the name at a position is bound, if a macro does that.
+pub fn binding_place(d: Document, env: cel.env.Env, at: Position) -> Option<Range> {
+    let found: Option<Range> = .None
+    for r in bound_occurrences(d, env, at) {
+        if found is .Some(f) && !r.start.is_before(f.start) { continue }
+        found = .Some(r)
+    }
+    found
+}
+
+/// Why something cannot be renamed.
+pub struct Refused { pub message: str }
+
+/// The occurrence at a position that [rename] would change.
+pub fn renamable(d: Document, env: cel.env.Env, at: Position) -> Option<Range> {
+    for r in references(d, env, at) {
+        if r.start.line == at.line && r.start.character <= at.character && at.character <= r.end.character { return .Some(r) }
+    }
+    .None
+}
+
+/// The places to change for the name at a position to become `to`. There are
+/// none if there is no name there that can be changed.
+pub fn rename(mut p: cel.syntax.Parser, d: Document, env: cel.env.Env, at: Position, to: str) -> Vec<Range> fails { Refused } {
+    if to.is_empty() { fail Refused { message: "new name cannot be empty" } }
+    let quoted = cel.quote.quote(to)
+    let bytes = std.bytes.of_str(to)
+    for i in 0..bytes.len() {
+        if !is_word_byte(bytes[i]) || bytes[i] >= 0x80 || (i == 0 && bytes[i] >= '0' && bytes[i] <= '9') {
+            fail Refused { message: "invalid identifier: $quoted" }
+        }
+    }
+    if is_keyword(to) { fail Refused { message: "cannot rename to CEL keyword: $quoted" } }
+    let n = name_at(d, env, at) ?? return []
+    let list = occurrences(d, n.name, n.binder)
+    if list.is_empty() { return [] }
+    // The shape of the expression stays, and so do the ids. Any name that would
+    // be bound by something else than it was refers to something else.
+    let parsed = cel.parse.parse(mut p, env.parsing, replaced(d.text, list, to))
+    let is_same = if d.ast is .Some(a) { parsed.issues.count == 0 && same_bindings(bindings(a), bindings(parsed.ast)) } else { false }
+    if !is_same { fail Refused { message: "renaming ${cel.quote.quote(n.name)} to $quoted would change what a name refers to" } }
+    ranges_of(d, list)
+}
+
+/// Puts `with` in place of each piece of a text, given by byte offsets.
+pub fn replaced(text: str, pieces: Vec<(u64, u64)>, with: str) -> str {
+    let sorted = pieces.clone()
+    sorted.sort_by_key(|p| p.0)
+    let out = ""
+    let from: u64 = 0
+    for (start, end) in sorted {
+        out.push(text[from..start])
+        out.push(with)
+        from = end
+    }
+    out.push(text[from..text.len()])
+    out
+}

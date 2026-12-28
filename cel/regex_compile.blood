@@ -1,0 +1,257 @@
+namespace cel.regex
+
+@derive(Copy, Eq)
+priv enum InstOp {
+    Fail
+    Match
+    Nop
+    /// Goes on at both `out` and `arg`, preferring `out`.
+    Alt
+    /// Records the offset in the slot `arg`.
+    Capture
+    BeginLine
+    EndLine
+    BeginText
+    EndText
+    WordBoundary
+    NoWordBoundary
+    /// Matches the character `arg`.
+    Char
+    /// Matches the characters that differ from `arg` only in case.
+    FoldedChar
+    /// Matches the characters of the class numbered `arg`.
+    Class
+    AnyNotNewline
+    Any
+}
+
+/// An instruction, after which matching goes on at the instruction `out`.
+@derive(Copy)
+priv struct Inst {
+    op: InstOp
+    out: u32 = 0
+    arg: u32 = 0
+}
+
+/// A list of the places that hold the address of an instruction not yet
+/// known. A place is twice the address of an instruction, plus one if it is
+/// in `arg` rather than `out`, and it holds the next place until it is
+/// filled in. The place 0 ends the list, as nothing goes on from the first
+/// instruction.
+@derive(Copy)
+priv struct Holes {
+    head: u32 = 0
+    tail: u32 = 0
+}
+
+/// Instructions for part of a pattern.
+@derive(Copy)
+priv struct Fragment {
+    start: u32
+    /// Where to put the address of what follows.
+    out: Holes
+    /// Whether they can match the empty string.
+    nullable: bool
+}
+
+priv struct Program {
+    insts: Vec<Inst>
+    start: u32
+    classes: Vec<Vec<Range>>
+}
+
+/// Applies `Star`, `Plus` or `Quest` to a node that [simplify] returned.
+priv fn quantify(mut nodes: Vec<Node>, op: Op, flags: Flags, sub: u64) -> u64 {
+    if nodes[sub].op is .Empty { return sub }
+    if nodes[sub].op == op && nodes[sub].flags.non_greedy == flags.non_greedy { return sub }
+    nodes.push(Node { op, flags, subs: [sub] })
+    nodes.len() - 1
+}
+
+/// Rewrites a node without `Repeat`, by copying what it repeats, and returns
+/// the node to use instead: `x{2,5}` becomes `xx(?:x(?:x(?:x)?)?)?`.
+priv fn simplify(mut nodes: Vec<Node>, i: u64) -> u64 {
+    for k in 0..nodes[i].subs.len() {
+        let sub = nodes[i].subs[k]
+        nodes[i].subs[k] = simplify(mut nodes, sub)
+    }
+    let op = nodes[i].op
+    let flags = nodes[i].flags
+    if op is .Star | .Plus | .Quest {
+        let sub = nodes[i].subs[0]
+        return quantify(mut nodes, op, flags, sub)
+    }
+    if !(op is .Repeat) { return i }
+
+    let min = nodes[i].min
+    let sub = nodes[i].subs[0]
+    let copies: Vec<u64> = []
+    if nodes[i].max is .Some(max) {
+        if max == 0 {
+            nodes.push(Node { op: .Empty })
+            return nodes.len() - 1
+        }
+        if min == 1 && max == 1 { return sub }
+        copies = Vec.filled(min, sub)
+        if max > min {
+            let rest = quantify(mut nodes, .Quest, flags, sub)
+            for _ in min + 1..max {
+                nodes.push(Node { op: .Concat, subs: [sub, rest] })
+                let both = nodes.len() - 1
+                rest = quantify(mut nodes, .Quest, flags, both)
+            }
+            if min == 0 { return rest }
+            copies.push(rest)
+        }
+    } else {
+        if min == 0 { return quantify(mut nodes, .Star, flags, sub) }
+        let last = quantify(mut nodes, .Plus, flags, sub)
+        if min == 1 { return last }
+        copies = Vec.filled(min - 1, sub)
+        copies.push(last)
+    }
+    nodes.push(Node { op: .Concat, subs: copies })
+    nodes.len() - 1
+}
+
+priv fn Program.fill(mut p: Program, holes: Holes, address: u32) {
+    let at = holes.head
+    while at != 0 {
+        let i = (at >> 1).to_u64()
+        if at & 1 == 0 {
+            at = p.insts[i].out
+            p.insts[i].out = address
+        } else {
+            at = p.insts[i].arg
+            p.insts[i].arg = address
+        }
+    }
+}
+
+priv fn Program.join(mut p: Program, a: Holes, b: Holes) -> Holes {
+    if a.head == 0 { return b }
+    if b.head == 0 { return a }
+    let i = (a.tail >> 1).to_u64()
+    if a.tail & 1 == 0 { p.insts[i].out = b.head } else { p.insts[i].arg = b.head }
+    Holes { head: a.head, tail: b.tail }
+}
+
+/// Adds an instruction and returns its address.
+priv fn Program.add(mut p: Program, op: InstOp, arg: u32) -> u32 {
+    p.insts.push(Inst { op, arg })
+    (p.insts.len() - 1).to_u32()
+}
+
+priv fn Program.single(mut p: Program, op: InstOp, arg: u32, nullable: bool) -> Fragment {
+    let start = p.add(op, arg)
+    Fragment { start, out: Holes { head: start << 1, tail: start << 1 }, nullable }
+}
+
+priv fn Program.concat(mut p: Program, a: Fragment, b: Fragment) -> Fragment {
+    p.fill(a.out, b.start)
+    Fragment { start: a.start, out: b.out, nullable: a.nullable && b.nullable }
+}
+
+priv fn Program.alternate(mut p: Program, a: Fragment, b: Fragment) -> Fragment {
+    let start = p.add(.Alt, b.start)
+    p.insts[start.to_u64()].out = a.start
+    Fragment { start, out: p.join(a.out, b.out), nullable: a.nullable || b.nullable }
+}
+
+/// Adds a choice between `body` and what follows, and returns its address
+/// and the place for the address of what follows.
+priv fn Program.choose(mut p: Program, body: u32, non_greedy: bool) -> Fragment {
+    let start = p.add(.Alt, if non_greedy { body } else { 0 })
+    if !non_greedy { p.insts[start.to_u64()].out = body }
+    let hole = if non_greedy { start << 1 } else { start << 1 | 1 }
+    Fragment { start, out: Holes { head: hole, tail: hole }, nullable: true }
+}
+
+priv fn Program.quest(mut p: Program, a: Fragment, non_greedy: bool) -> Fragment {
+    let choice = p.choose(a.start, non_greedy)
+    Fragment { out: p.join(choice.out, a.out), ..choice }
+}
+
+priv fn Program.plus(mut p: Program, a: Fragment, non_greedy: bool) -> Fragment {
+    let choice = p.choose(a.start, non_greedy)
+    p.fill(a.out, choice.start)
+    Fragment { out: choice.out, ..a }
+}
+
+/// Repeats a fragment any number of times. One that can match the empty
+/// string becomes `(?:x+)?`, which keeps the preferred match first.
+priv fn Program.star(mut p: Program, a: Fragment, non_greedy: bool) -> Fragment {
+    if a.nullable {
+        let plus = p.plus(a, non_greedy)
+        return p.quest(plus, non_greedy)
+    }
+    let choice = p.choose(a.start, non_greedy)
+    p.fill(a.out, choice.start)
+    choice
+}
+
+priv fn Program.compile_literal(mut p: Program, n: Node) -> Fragment {
+    let all: Option<Fragment> = .None
+    for c in n.chars {
+        let one = p.single(if n.flags.fold_case && next_fold(c) != c { .FoldedChar } else { .Char }, c, false)
+        all = .Some(if all is .Some(before) { p.concat(before, one) } else { one })
+    }
+    all ?? p.single(.Nop, 0, true)
+}
+
+priv fn Program.compile(mut p: Program, nodes: Vec<Node>, i: u64) -> Fragment {
+    let n = nodes[i]
+    match n.op {
+        .Literal => p.compile_literal(n)
+        .Class => p.single(.Class, i.to_u32(), false)
+        .AnyNotNewline => p.single(.AnyNotNewline, 0, false)
+        .Any => p.single(.Any, 0, false)
+        .BeginLine => p.single(.BeginLine, 0, true)
+        .EndLine => p.single(.EndLine, 0, true)
+        .BeginText => p.single(.BeginText, 0, true)
+        .EndText => p.single(.EndText, 0, true)
+        .WordBoundary => p.single(.WordBoundary, 0, true)
+        .NoWordBoundary => p.single(.NoWordBoundary, 0, true)
+        .Capture => {
+            let slot = (n.group * 2).to_u32()
+            let open = p.single(.Capture, slot, true)
+            let body = p.compile(nodes, n.subs[0])
+            let close = p.single(.Capture, slot + 1, true)
+            let opened = p.concat(open, body)
+            p.concat(opened, close)
+        }
+        .Star => {
+            let body = p.compile(nodes, n.subs[0])
+            p.star(body, n.flags.non_greedy)
+        }
+        .Plus => {
+            let body = p.compile(nodes, n.subs[0])
+            p.plus(body, n.flags.non_greedy)
+        }
+        .Quest => {
+            let body = p.compile(nodes, n.subs[0])
+            p.quest(body, n.flags.non_greedy)
+        }
+        .Concat | .Alternate => {
+            let all = p.compile(nodes, n.subs[0])
+            for k in 1..n.subs.len() {
+                let next = p.compile(nodes, n.subs[k])
+                all = if n.op is .Concat { p.concat(all, next) } else { p.alternate(all, next) }
+            }
+            all
+        }
+        .Empty | .Repeat | .LeftParen | .VerticalBar => p.single(.Nop, 0, true)
+    }
+}
+
+/// Compiles the tree of a pattern to as many instructions as Go does.
+priv fn compile_nodes(move nodes: Vec<Node>, root: u64) -> Program {
+    let root = simplify(mut nodes, root)
+    let p = Program { insts: [Inst { op: .Fail }], start: 0, classes: [] }
+    let body = p.compile(nodes, root)
+    let end = p.add(.Match, 0)
+    p.fill(body.out, end)
+    p.start = body.start
+    for n in mut nodes { p.classes.push(std.mem.take(mut n.class)) }
+    p
+}

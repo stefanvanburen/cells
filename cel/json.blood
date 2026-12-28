@@ -1,0 +1,157 @@
+namespace cel.json
+
+const VALUE: str = "google.protobuf.Value"
+
+priv fn value(mut h: cel.value.Heap, number: i32, move v: cel.value.Value) -> cel.value.Value {
+    h.message(cel.value.Message { name: VALUE.clone(), slots: [cel.value.Slot { number, value: v }] })
+}
+
+priv fn text(mut h: cel.value.Heap, move s: str) -> cel.value.Value { value(mut h, 3, .Text(s)) }
+
+priv fn number(mut h: cel.value.Heap, x: f64) -> cel.value.Value {
+    if x.is_nan() { return text(mut h, "NaN") }
+    if x.is_infinite() { return text(mut h, if x > 0.0 { "Infinity" } else { "-Infinity" }) }
+    value(mut h, 2, .Double(x))
+}
+
+priv fn object(mut h: cel.value.Heap, move fields: cel.value.Entries) -> cel.value.Value {
+    let s = cel.value.Message { name: "google.protobuf.Struct" }
+    if !fields.keys.is_empty() {
+        let map = h.map(fields)
+        s.slots.push(cel.value.Slot { number: 1, value: map })
+    }
+    let made = h.message(s)
+    value(mut h, 5, made)
+}
+
+priv fn array(mut h: cel.value.Heap, move elements: Vec<cel.value.Value>) -> cel.value.Value {
+    let l = cel.value.Message { name: "google.protobuf.ListValue" }
+    if !elements.is_empty() {
+        let list = h.list(elements)
+        l.slots.push(cel.value.Slot { number: 1, value: list })
+    }
+    let made = h.message(l)
+    value(mut h, 6, made)
+}
+
+/// Writes a fraction of a second in 0, 3, 6 or 9 digits.
+priv fn fraction(nanos: i64) -> str {
+    let digits = "${nanos + 1000000000}"
+    digits = digits[1..digits.len()].clone()
+    while digits.ends_with("000") { digits = digits[0..digits.len() - 3].clone() }
+    if digits.is_empty() { "" } else { ".$digits" }
+}
+
+/// Converts a value kept in a message to a `google.protobuf.Value`, the way
+/// protobuf's JSON mapping writes it.
+priv fn from_kept(mut h: cel.value.Heap, s: cel.schema.Schema, v: cel.value.Value, f: cel.schema.Field) -> cel.value.Value fails { cel.value.Failed } {
+    match v {
+        .Bool(_) => value(mut h, 4, v.clone())
+        .Text(t) => text(mut h, t.clone())
+        .Bytes(b) => text(mut h, std.enc.base64_str(b, .Standard))
+        .Double(x) => {
+            // A float is written in as few digits as tell it from other floats.
+            if f.kind == cel.descriptor.FLOAT { number(mut h, cel.number.parse_float("${x.to_f32()}") ?? x) } else { number(mut h, x) }
+        }
+        .Int(n) => {
+            if f.kind == cel.descriptor.ENUM {
+                if f.target == "google.protobuf.NullValue" { return value(mut h, 1, .Int(0)) }
+                if s.value_names.lookup("${f.target}#$n") is .Some(name) { return text(mut h, name) }
+            }
+            if f.kind == cel.descriptor.INT64 || f.kind == cel.descriptor.SINT64 || f.kind == cel.descriptor.SFIXED64 { text(mut h, "$n") } else { number(mut h, n.to_f64()) }
+        }
+        .Uint(n) => if f.kind == cel.descriptor.UINT64 || f.kind == cel.descriptor.FIXED64 { text(mut h, "$n") } else { number(mut h, n.to_f64()) }
+        .Message(m) => from_message(mut h, s, m)?
+        .List(i) => {
+            let out: Vec<cel.value.Value> = []
+            for j in 0..h.lists[i].len() {
+                let e = h.lists[i][j].clone()
+                out.push(from_kept(mut h, s, e, f)?)
+            }
+            array(mut h, out)
+        }
+        .Map(i) => {
+            let element = s.numbered(f.target, 2) ?? return v.clone()
+            let out = cel.value.Entries.new()
+            for j in 0..h.maps[i].keys.len() {
+                let key = cel.convert.to_text(h, h.maps[i].keys[j])?
+                let e = h.maps[i].values[j].clone()
+                let json = from_kept(mut h, s, e, element)?
+                out.set(.Text(key), json) ?? {}
+            }
+            object(mut h, out)
+        }
+        _ => v.clone()
+    }
+}
+
+/// Converts a message to a `google.protobuf.Value`, the way protobuf's JSON
+/// mapping writes it.
+pub fn from_message(mut h: cel.value.Heap, s: cel.schema.Schema, m: u64) -> cel.value.Value fails { cel.value.Failed } {
+    let name = h.messages[m].name.clone()
+    match name {
+        "google.protobuf.Any" => {
+            // Those with a value are only ever converted along with what holds
+            // them, and cel-go cannot read those either.
+            if h.messages[m].slots.is_empty() { return object(mut h, cel.value.Entries.new()) }
+            let made = h.message(cel.value.Message { name: name.clone(), slots: h.messages[m].slots.clone() })
+            let inner = cel.message.expose(mut h, s, made) catch {
+                cel.value.Failed { .. } => fail cel.value.failed("${cel.message.PREFIX}google.protobuf.Any: unable to resolve")
+            }
+            let out = cel.value.Entries.new()
+            let url = if h.messages[m].slots[0].value is .Text(t) { t.clone() } else { "" }
+            let type_value = text(mut h, url)
+            out.set(.Text("@type"), type_value) ?? {}
+            let json = cel.message.to_json(mut h, s, inner) catch {
+                cel.value.Halt => fail cel.value.failed("unsupported")
+                cel.value.Failed { message, .. } => fail cel.value.failed(message)
+            }
+            out.set(.Text("value"), json) ?? {}
+            return object(mut h, out)
+        }
+        "google.protobuf.Timestamp" => {
+            let made = cel.message.expose(mut h, s, .Message(m))?
+            if made is .Timestamp(t) {
+                let whole = cel.instant.Instant { second: t.second, nanos: 0 }.format()
+                return text(mut h, "${whole[0..whole.len() - 1]}${fraction(t.nanos)}Z")
+            }
+        }
+        "google.protobuf.Duration" => {
+            let made = cel.message.expose(mut h, s, .Message(m))?
+            if made is .Duration(n) {
+                let sign = if n < 0 { "-" } else { "" }
+                return text(mut h, "$sign${(n / cel.instant.SECOND).abs()}${fraction((n % cel.instant.SECOND).abs())}s")
+            }
+        }
+        "google.protobuf.Struct" => {
+            let made = h.message(cel.value.Message { name: name.clone(), slots: h.messages[m].slots.clone() })
+            return value(mut h, 5, made)
+        }
+        "google.protobuf.ListValue" => {
+            let made = h.message(cel.value.Message { name: name.clone(), slots: h.messages[m].slots.clone() })
+            return value(mut h, 6, made)
+        }
+        "google.protobuf.Value" => {
+            if h.messages[m].slots.is_empty() {
+                fail cel.value.failed("${cel.message.PREFIX}google.protobuf.Value: none of the oneof fields is set")
+            }
+            return .Message(m)
+        }
+        "google.protobuf.BoolValue" | "google.protobuf.BytesValue" | "google.protobuf.DoubleValue" | "google.protobuf.FloatValue" | "google.protobuf.Int32Value" | "google.protobuf.Int64Value" | "google.protobuf.StringValue" | "google.protobuf.UInt32Value" | "google.protobuf.UInt64Value" => {
+            let f = s.numbered(name, 1) ?? return .Message(m)
+            let inner = cel.message.expose(mut h, s, .Message(m))?
+            return from_kept(mut h, s, inner, f)?
+        }
+        _ => {}
+    }
+    let out = cel.value.Entries.new()
+    for i in 0..h.messages[m].slots.len() {
+        let number = h.messages[m].slots[i].number
+        let v = h.messages[m].slots[i].value.clone()
+        let f = s.numbered(name, number) ?? continue
+        let extension = s.is_extension(name, number)
+        let json = from_kept(mut h, s, v, f)?
+        out.set(.Text(if extension { "[${f.name}]" } else { f.json_name.clone() }), json) ?? {}
+    }
+    object(mut h, out)
+}

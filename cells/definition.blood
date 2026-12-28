@@ -1,0 +1,105 @@
+namespace cells
+
+/// A place in a file, by its path, or in the document itself if it has none.
+pub struct Place {
+    pub path: str = ""
+    pub range: Range
+}
+
+/// Finds an entry of a mapping. The first counts, though there cannot be two.
+fn yaml_value(y: cel.yaml.Document, node: Option<u64>, key: str) -> Option<u64> {
+    let n = y.nodes[node?]
+    if n.kind != .Mapping { return .None }
+    let i: u64 = 0
+    while i + 1 < n.children.len() {
+        if y.nodes[n.children[i]].value == key { return .Some(n.children[i + 1]) }
+        i += 2
+    }
+    .None
+}
+
+/// Finds where a configuration declares a name, in its list of variables or of
+/// functions.
+priv fn configured_place(path: str, section: str, name: str) -> Option<Place> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { _ => return .None }
+    let y = cel.yaml.parse(bytes) catch { _ => return .None }
+    let text = Content.read(bytes).text
+    let entries = yaml_value(y, y.content(), section)?
+    if y.nodes[entries].kind != .Sequence { return .None }
+    for entry in y.nodes[entries].children {
+        let at = yaml_value(y, .Some(entry), "name") ?? continue
+        let n = y.nodes[at]
+        if n.value != name { continue }
+        let start = offset_of_char(text, std.num.max(n.line - 1, 0), std.num.max(n.column - 1, 0)) ?? 0
+        if n.style is .SingleQuoted || n.style is .DoubleQuoted { start += 1 }
+        return .Some(Place { path: path.clone(), range: range_at(text, start, std.num.min(start + name.len(), text.len())) })
+    }
+    .None
+}
+
+/// Where the name at a position is declared: by a macro in the document itself,
+/// or in the configuration. Everything else is part of CEL.
+pub fn definition(d: Document, e: Environment, at: Position) -> Option<Place> needs { std.sys.Fs } {
+    let n = name_at(d, e.env, at)?
+    if binding_place(d, e.env, at) is .Some(range) { return .Some(Place { range }) }
+    if e.config_path.is_empty() { return .None }
+    if n.is_function { return configured_place(e.config_path, "functions", n.name) }
+    if !e.env.variables.any({ v => v.name == n.name }) { return .None }
+    configured_place(e.config_path, "variables", n.name)
+}
+
+/// Whether a byte offset is in a token or right after it.
+priv fn is_token_at(t: Tokens, i: u64, offset: u64) -> bool { t.list[i].start <= offset && offset <= t.list[i].end }
+
+/// The full name of the message or the field that is named at a position. Only
+/// what is well typed has any.
+priv fn proto_name_at(d: Document, at: Position) -> Option<str> {
+    let offset = offset_of(d.text, at)
+    if d.ast is .Some(a) && d.checked.is_some() {
+        let t = d.tokens
+        let found: Option<str> = .None
+        each_expr(a, a.root) { e =>
+            if found.is_none() {
+                match a.exprs[e].kind {
+                    .Select { operand, field, .. } => {
+                        if d.type_of(a.exprs[operand].id) is .Some(m) && m.kind == .Message && t.after(t.anchor(a, a.exprs[e].id)) is .Some(i) {
+                            if t.is_name(.Some(i)) && t.text_of(i) == field && is_token_at(t, i, offset) { found = .Some("${m.name}.$field") }
+                        }
+                    }
+                    .Struct { fields, .. } => {
+                        if d.type_of(a.exprs[e].id) is .Some(m) && m.kind == .Message {
+                            let part = t.before(t.anchor(a, a.exprs[e].id))
+                            while t.is_name(part) && part is .Some(i) {
+                                if is_token_at(t, i, offset) { found = .Some(m.name.clone()) }
+                                let dot = t.before(part)
+                                if t.kind(dot) != cel.lex.DOT { break }
+                                part = t.before(dot)
+                            }
+                            for f in fields {
+                                if t.before(t.anchor(a, f.id)) is .Some(i) && found.is_none() {
+                                    if t.is_name(.Some(i)) && t.text_of(i) == f.name && is_token_at(t, i, offset) { found = .Some("${m.name}.${f.name}") }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return found
+    }
+    .None
+}
+
+/// Where the message or the field named at a position is declared, in the source
+/// that [proto_source] writes for a file. The path is the name of that file.
+pub fn proto_definition(d: Document, e: Environment, at: Position) -> Option<Place> {
+    let name = proto_name_at(d, at)?
+    for f in e.protos {
+        // Writing a file out takes a while, and few have the name.
+        if !f.package.is_empty() && !name.starts_with("${f.package}.") { continue }
+        let (_, ranges) = proto_source(f)
+        if ranges.lookup(name) is .Some(range) { return .Some(Place { path: f.name.clone(), range }) }
+    }
+    .None
+}

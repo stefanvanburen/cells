@@ -1,0 +1,281 @@
+namespace cel.descriptor
+
+/// The types of a protobuf field, by the numbers descriptors give them.
+pub const DOUBLE: i32 = 1
+pub const FLOAT: i32 = 2
+pub const INT64: i32 = 3
+pub const UINT64: i32 = 4
+pub const INT32: i32 = 5
+pub const FIXED64: i32 = 6
+pub const FIXED32: i32 = 7
+pub const BOOL: i32 = 8
+pub const STRING: i32 = 9
+pub const GROUP: i32 = 10
+pub const MESSAGE: i32 = 11
+pub const BYTES: i32 = 12
+pub const UINT32: i32 = 13
+pub const ENUM: i32 = 14
+pub const SFIXED32: i32 = 15
+pub const SFIXED64: i32 = 16
+pub const SINT32: i32 = 17
+pub const SINT64: i32 = 18
+
+pub const REQUIRED: i32 = 2
+pub const REPEATED: i32 = 3
+
+/// The features of an edition that decide how a field behaves, each unset
+/// unless a descriptor sets it.
+@derive(Copy)
+pub struct Features {
+    pub presence: Option<i32> = .None
+    pub enum_type: Option<i32> = .None
+    pub encoding: Option<i32> = .None
+    pub message_encoding: Option<i32> = .None
+}
+
+pub struct Field {
+    pub name: str = ""
+    pub number: i32 = 0
+    pub label: i32 = 1
+    pub type: i32 = 0
+    /// The message or enum it holds, with a leading dot if fully qualified.
+    pub type_name: str = ""
+    pub json_name: str = ""
+    pub default: Option<Vec<u8>> = .None
+    pub oneof: Option<i32> = .None
+    pub proto3_optional: bool = false
+    /// The message it extends, for an extension.
+    pub extendee: str = ""
+    pub packed: Option<bool> = .None
+    pub features: Features = Features {}
+}
+
+pub struct EnumValue {
+    pub name: str = ""
+    pub number: i32 = 0
+}
+
+pub struct Enum {
+    pub name: str = ""
+    pub values: Vec<EnumValue> = []
+}
+
+pub struct Message {
+    pub name: str = ""
+    pub fields: Vec<Field> = []
+    pub messages: Vec<Message> = []
+    pub enums: Vec<Enum> = []
+    pub extensions: Vec<Field> = []
+    pub oneofs: Vec<str> = []
+    pub map_entry: bool = false
+    pub features: Features = Features {}
+}
+
+/// The comments on the declaration at a path of field numbers and indexes.
+pub struct Comments {
+    pub path: Vec<i32> = []
+    pub leading: str = ""
+    pub trailing: str = ""
+}
+
+pub struct File {
+    pub name: str = ""
+    pub package: str = ""
+    pub imports: Vec<str> = []
+    pub public_imports: Vec<i32> = []
+    pub messages: Vec<Message> = []
+    pub enums: Vec<Enum> = []
+    pub extensions: Vec<Field> = []
+    pub syntax: str = ""
+    pub edition: i32 = 0
+    pub features: Features = Features {}
+    pub comments: Vec<Comments> = []
+}
+
+priv fn text(r: proto.Reader, data: [u8], f: proto.Field) -> str fails { proto.Error } {
+    std.text.from_utf8_lossy(r.bytes_view(data, f)?)
+}
+
+priv fn read_features(mut r: proto.Reader, data: [u8], mut out: Features) fails { proto.Error } {
+    while r.next(data)? is .Some(f) {
+        if !(f.wire() is .Varint) { continue }
+        match f.number() {
+            1 => out.presence = .Some(r.enum_i32(data, f)?)
+            2 => out.enum_type = .Some(r.enum_i32(data, f)?)
+            3 => out.encoding = .Some(r.enum_i32(data, f)?)
+            5 => out.message_encoding = .Some(r.enum_i32(data, f)?)
+            _ => {}
+        }
+    }
+}
+
+/// Reads the options at `f`, whose features are field `number`.
+priv fn read_options(r: proto.Reader, data: [u8], f: proto.Field, number: u32, mut out: Features, mut flags: Map<u32, bool>) fails { proto.Error } {
+    let o = r.child(data, f)?
+    while o.next(data)? is .Some(x) {
+        if x.wire() is .LengthDelimited && x.number() == number {
+            let c = o.child(data, x)?
+            read_features(mut c, data, mut out)?
+        } else if x.wire() is .Varint {
+            flags.insert(x.number(), o.uint64(data, x)? != 0)
+        }
+    }
+}
+
+priv fn read_field(mut r: proto.Reader, data: [u8]) -> Field fails { proto.Error } {
+    let out = Field {}
+    while r.next(data)? is .Some(f) {
+        let bytes = f.wire() is .LengthDelimited
+        let varint = f.wire() is .Varint
+        match f.number() {
+            1 if bytes => out.name = text(r, data, f)?
+            2 if bytes => out.extendee = text(r, data, f)?
+            3 if varint => out.number = r.int32(data, f)?
+            4 if varint => out.label = r.enum_i32(data, f)?
+            5 if varint => out.type = r.enum_i32(data, f)?
+            6 if bytes => out.type_name = text(r, data, f)?
+            7 if bytes => out.default = .Some(r.bytes(data, f)?)
+            8 if bytes => {
+                let flags: Map<u32, bool> = Map.new()
+                read_options(r, data, f, 21, mut out.features, mut flags)?
+                if flags.lookup(2) is .Some(v) { out.packed = .Some(v) }
+            }
+            9 if varint => out.oneof = .Some(r.int32(data, f)?)
+            10 if bytes => out.json_name = text(r, data, f)?
+            17 if varint => out.proto3_optional = r.bool(data, f)?
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn read_enum(mut r: proto.Reader, data: [u8]) -> Enum fails { proto.Error } {
+    let out = Enum {}
+    while r.next(data)? is .Some(f) {
+        if !(f.wire() is .LengthDelimited) { continue }
+        match f.number() {
+            1 => out.name = text(r, data, f)?
+            2 => {
+                let v = EnumValue {}
+                let c = r.child(data, f)?
+                while c.next(data)? is .Some(x) {
+                    if x.number() == 1 && x.wire() is .LengthDelimited { v.name = text(c, data, x)? }
+                    if x.number() == 2 && x.wire() is .Varint { v.number = c.int32(data, x)? }
+                }
+                out.values.push(v)
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn read_message(mut r: proto.Reader, data: [u8]) -> Message fails { proto.Error } {
+    let out = Message {}
+    while r.next(data)? is .Some(f) {
+        if !(f.wire() is .LengthDelimited) { continue }
+        match f.number() {
+            1 => out.name = text(r, data, f)?
+            2 => {
+                let c = r.child(data, f)?
+                out.fields.push(read_field(mut c, data)?)
+            }
+            3 => {
+                let c = r.child(data, f)?
+                out.messages.push(read_message(mut c, data)?)
+            }
+            4 => {
+                let c = r.child(data, f)?
+                out.enums.push(read_enum(mut c, data)?)
+            }
+            6 => {
+                let c = r.child(data, f)?
+                out.extensions.push(read_field(mut c, data)?)
+            }
+            7 => {
+                let flags: Map<u32, bool> = Map.new()
+                read_options(r, data, f, 12, mut out.features, mut flags)?
+                if flags.lookup(7) is .Some(v) { out.map_entry = v }
+            }
+            8 => {
+                let c = r.child(data, f)?
+                let name = ""
+                while c.next(data)? is .Some(x) {
+                    if x.number() == 1 && x.wire() is .LengthDelimited { name = text(c, data, x)? }
+                }
+                out.oneofs.push(name)
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn read_comments(mut r: proto.Reader, data: [u8], mut out: Vec<Comments>) fails { proto.Error } {
+    while r.next(data)? is .Some(f) {
+        if f.number() != 1 || !(f.wire() is .LengthDelimited) { continue }
+        let at = Comments {}
+        let c = r.child(data, f)?
+        while c.next(data)? is .Some(x) {
+            let bytes = x.wire() is .LengthDelimited
+            match x.number() {
+                1 if bytes || x.wire() is .Varint => c.read_repeated_int32(data, x, mut at.path)?
+                3 if bytes => at.leading = text(c, data, x)?
+                4 if bytes => at.trailing = text(c, data, x)?
+                _ => {}
+            }
+        }
+        out.push(at)
+    }
+}
+
+priv fn read_file(mut r: proto.Reader, data: [u8]) -> File fails { proto.Error } {
+    let out = File {}
+    while r.next(data)? is .Some(f) {
+        let bytes = f.wire() is .LengthDelimited
+        let varint = f.wire() is .Varint
+        match f.number() {
+            1 if bytes => out.name = text(r, data, f)?
+            2 if bytes => out.package = text(r, data, f)?
+            3 if bytes => out.imports.push(text(r, data, f)?)
+            4 if bytes => {
+                let c = r.child(data, f)?
+                out.messages.push(read_message(mut c, data)?)
+            }
+            5 if bytes => {
+                let c = r.child(data, f)?
+                out.enums.push(read_enum(mut c, data)?)
+            }
+            7 if bytes => {
+                let c = r.child(data, f)?
+                out.extensions.push(read_field(mut c, data)?)
+            }
+            8 if bytes => {
+                let flags: Map<u32, bool> = Map.new()
+                read_options(r, data, f, 50, mut out.features, mut flags)?
+            }
+            9 if bytes => {
+                let c = r.child(data, f)?
+                read_comments(mut c, data, mut out.comments)?
+            }
+            10 if bytes || varint => r.read_repeated_int32(data, f, mut out.public_imports)?
+            12 if bytes => out.syntax = text(r, data, f)?
+            14 if varint => out.edition = r.enum_i32(data, f)?
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Decodes a `google.protobuf.FileDescriptorSet`.
+pub fn read_set(data: [u8]) -> Vec<File> fails { proto.Error } {
+    let options = proto.Options { max_message_bytes: std.u64.MAX, max_fields: std.u64.MAX, ..proto.Options.standard() }
+    let out: Vec<File> = []
+    let r = proto.Reader.new(data, options)?
+    while r.next(data)? is .Some(f) {
+        if f.number() != 1 || !(f.wire() is .LengthDelimited) { continue }
+        let c = r.child(data, f)?
+        out.push(read_file(mut c, data)?)
+    }
+    out
+}

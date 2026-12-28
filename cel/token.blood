@@ -1,0 +1,12 @@
+namespace cel.token
+
+/// A parsed JSON Web Token.
+pub struct Token {
+    /// The fields expressions can read, by name.
+    pub fields: Map<str, cel.value.Value>
+    /// The claims, as a map.
+    pub claims: cel.value.Value
+}
+
+/// The type of a token.
+pub const NAME: str = "jwt.Token"

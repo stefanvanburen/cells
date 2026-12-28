@@ -1,0 +1,82 @@
+namespace cel.base64
+
+/// Text that is not base64.
+pub struct Malformed { pub message: str }
+
+priv fn corrupt(at: u64) -> Malformed { Malformed { message: "illegal base64 data at input byte $at" } }
+
+priv fn is_newline(b: u8) -> bool { b == '\n' || b == '\r' }
+
+/// The value of a base64 digit.
+priv fn digit(b: u8, url: bool) -> Option<u8> {
+    if b >= 'A' && b <= 'Z' { return .Some(b - 'A') }
+    if b >= 'a' && b <= 'z' { return .Some(b - 'a' + 26) }
+    if b >= '0' && b <= '9' { return .Some(b - '0' + 52) }
+    if b == (if url { '-' } else { '+' }) { return .Some(62) }
+    if b == (if url { '_' } else { '/' }) { .Some(63) } else { .None }
+}
+
+/// Decodes base64, passing over line breaks. `url` selects the alphabet with
+/// `-` and `_`, and `padded` whether `=` has to fill the end.
+pub fn decode(text: str, url: bool, padded: bool) -> Vec<u8> fails { Malformed } {
+    let b = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < b.len() {
+        let digits: Vec<u8> = []
+        let done = false
+        while digits.len() < 4 && !done {
+            if at == b.len() {
+                if digits.is_empty() { return out }
+                if digits.len() == 1 || padded { fail corrupt(at - digits.len()) }
+                break
+            }
+            let c = b[at]
+            at += 1
+            if digit(c, url) is .Some(d) {
+                digits.push(d)
+                continue
+            }
+            if is_newline(c) { continue }
+            if c != '=' || !padded || digits.len() < 2 { fail corrupt(at - 1) }
+            if digits.len() == 2 {
+                while at < b.len() && is_newline(b[at]) { at += 1 }
+                if at == b.len() { fail corrupt(at) }
+                if b[at] != '=' { fail corrupt(at - 1) }
+                at += 1
+            }
+            while at < b.len() && is_newline(b[at]) { at += 1 }
+            if at < b.len() { fail corrupt(at) }
+            done = true
+        }
+        let n: u32 = 0
+        for i in 0u64..4 { n = n << 6 | (if i < digits.len() { digits[i].to_u32() } else { 0 }) }
+        out.push((n >> 16 & 255).to_u8())
+        if digits.len() > 2 { out.push((n >> 8 & 255).to_u8()) }
+        if digits.len() > 3 { out.push((n & 255).to_u8()) }
+    }
+    out
+}
+
+/// Decodes base64 whether it is padded or not.
+pub fn decode_either(text: str, url: bool, padded_first: bool) -> Vec<u8> fails { Malformed } {
+    decode(text, url, padded_first) catch { _ => decode(text, url, !padded_first)? }
+}
+
+test "base64" {
+    assert std.text.to_hex(decode("YQ", false, false)?) == "61"
+    assert std.text.to_hex(decode("Y\nQ==", false, true)?) == "61"
+    assert std.text.to_hex(decode("-_-_", true, true)?) == "fbffbf"
+    let cases: [(str, bool, str); 9] = [
+        ("YQ=", true, "3"), ("YQ", true, "0"), ("YQ=", false, "2"), ("Y Q==", true, "1"), ("Y\nQ==", false, "3")
+        ("YQ==x", true, "4"), ("YWJj=", true, "4"), ("a", false, "0"), ("ab=c", true, "2")
+    ]
+    for (text, padded, at) in cases {
+        let message = ""
+        decode(text, false, padded) catch { Malformed { message: m } => {
+                message = m
+                Vec.new<u8>()
+            } }
+        assert message == "illegal base64 data at input byte $at"
+    }
+}

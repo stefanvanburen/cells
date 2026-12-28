@@ -1,0 +1,192 @@
+namespace cel.ext
+
+const MAX_RANGE: i64 = 1000000
+
+priv fn elements(h: cel.value.Heap, v: cel.value.Value) -> Vec<cel.value.Value> { if v is .List(i) { h.lists[i].clone() } else { [] } }
+
+priv fn int(v: cel.value.Value) -> i64 { if v is .Int(n) { n } else { 0 } }
+
+priv fn text(v: cel.value.Value) -> str { if v is .Text(s) { s.clone() } else { "" } }
+
+/// Whether `list` contains all of `other`.
+priv fn has_all(mut h: cel.value.Heap, s: cel.schema.Schema, list: cel.value.Value, other: cel.value.Value) -> bool fails { cel.value.Failed, cel.value.Halt } {
+    for e in elements(h, other) {
+        if !cel.convert.contains(mut h, s, list, e)? { return false }
+    }
+    true
+}
+
+priv fn flatten(h: cel.value.Heap, v: cel.value.Value, depth: i64, mut out: Vec<cel.value.Value>) {
+    for e in elements(h, v) {
+        if depth > 0 && e is .List { flatten(h, e, depth - 1, mut out) } else { out.push(e.clone()) }
+    }
+}
+
+pub fn lists(mut h: cel.value.Heap, env: cel.env.Env, function: str, args: Vec<cel.value.Value>) -> cel.value.Value fails { cel.value.Failed, cel.value.Halt } {
+    let a = args[0].clone()
+    let b: cel.value.Value = if args.len() > 1 { args[1].clone() } else { .Null }
+    let list = elements(h, a)
+    match function {
+        "first" => if list.is_empty() { .Optional(.None) } else { h.optional(list[0].clone()) }
+        "last" => if list.is_empty() { .Optional(.None) } else { h.optional(list[list.len() - 1].clone()) }
+        "reverse" => {
+            list.reverse()
+            h.list(list)
+        }
+        "distinct" => {
+            let out: Vec<cel.value.Value> = []
+            for e in list {
+                let seen = false
+                for other in out {
+                    if !(e is .Error) && !seen && cel.convert.equal(mut h, env.schema, e, other)? { seen = true }
+                }
+                if !seen { out.push(e.clone()) }
+            }
+            h.list(out)
+        }
+        "flatten" => {
+            let depth = if args.len() > 1 { int(b) } else { 1 }
+            if depth < 0 { fail cel.value.failed("level must be non-negative") }
+            let out: Vec<cel.value.Value> = []
+            flatten(h, a, depth, mut out)
+            h.list(out)
+        }
+        "slice" => {
+            let start = int(b)
+            let end = int(args[2])
+            if start < 0 || end < 0 { fail cel.value.failed("cannot slice($start, $end), negative indexes not supported") }
+            if start > end { fail cel.value.failed("cannot slice($start, $end), start index must be less than or equal to end index") }
+            if list.len().to_i64() < end { fail cel.value.failed("cannot slice($start, $end), list is length ${list.len()}") }
+            h.list(list[start.to_u64()..end.to_u64()].to_vec())
+        }
+        "lists.range" => {
+            let n = int(a)
+            if n < 0 { fail cel.value.failed("lists.range: size must be non-negative, got $n") }
+            if n > MAX_RANGE { fail cel.value.failed("lists.range: size $n exceeds maximum allowed ($MAX_RANGE)") }
+            let out: Vec<cel.value.Value> = []
+            for i in 0..n { out.push(.Int(i)) }
+            h.list(out)
+        }
+        "hasAll" | "sets.contains" => .Bool(has_all(mut h, env.schema, a, b)?)
+        "hasOnly" => .Bool(has_all(mut h, env.schema, b, a)?)
+        "hasExactly" | "sets.equivalent" => .Bool(has_all(mut h, env.schema, a, b)? && has_all(mut h, env.schema, b, a)?)
+        _ => {
+            for e in list {
+                if cel.convert.contains(mut h, env.schema, b, e)? { return .Bool(true) }
+            }
+            .Bool(false)
+        }
+    }
+}
+
+priv fn smaller(function: str, a: cel.value.Value, b: cel.value.Value) -> cel.value.Value fails { cel.value.Failed } {
+    let order = cel.convert.compare(a, b) catch { cel.value.Failed { message, .. } => fail cel.value.failed("$message: $function") }
+    let other = if function == "math.@min" { order > 0 } else { order < 0 }
+    if other { b.clone() } else { a.clone() }
+}
+
+priv fn is_number(v: cel.value.Value) -> bool { v is .Int || v is .Uint || v is .Double }
+
+priv fn shift(function: str, a: cel.value.Value, by: i64) -> cel.value.Value fails { cel.value.Failed } {
+    if by < 0 { fail cel.value.failed("$function() negative offset: $by") }
+    let bits = match a {
+        .Int(n) => std.i64.cast_unsigned(n)
+        .Uint(n) => n
+        _ => 0
+    }
+    let out: u64 = if by > 63 { 0 } else if function == "math.bitShiftLeft" { bits << by.to_u64() } else { bits >> by.to_u64() }
+    if a is .Int { .Int(std.u64.cast_signed(out)) } else { .Uint(out) }
+}
+
+pub fn math(h: cel.value.Heap, function: str, a: cel.value.Value, b: cel.value.Value) -> cel.value.Value fails { cel.value.Failed } {
+    if function == "math.@max" || function == "math.@min" {
+        if a is .List(i) {
+            if h.lists[i].is_empty() { fail cel.value.failed("$function(list) argument must not be empty") }
+            let out = h.lists[i][0].clone()
+            for e in h.lists[i] {
+                out = smaller(function, out, e) catch { _ => fail cel.value.failed("no such overload: $function") }
+            }
+            return if is_number(out) { out } else { fail cel.value.failed("no such overload: $function") }
+        }
+        return if b is .Null { a.clone() } else { smaller(function, a, b)? }
+    }
+    if function == "math.bitShiftLeft" || function == "math.bitShiftRight" { return shift(function, a, int(b))? }
+    match (a, b) {
+        (.Double(x), _) => match function {
+            "math.abs" => .Double(x.abs())
+            "math.ceil" => .Double(x.ceil())
+            "math.floor" => .Double(x.floor())
+            "math.round" => .Double(x.round())
+            "math.trunc" => .Double(x.trunc())
+            "math.isInf" => .Bool(x.is_infinite())
+            "math.isNaN" => .Bool(x.is_nan())
+            "math.isFinite" => .Bool(x.is_finite())
+            "math.sqrt" => .Double(x.sqrt())
+            _ => if x.is_nan() { a.clone() } else { .Double(if x > 0.0 { 1.0f64 } else if x < 0.0 { -1.0f64 } else { 0.0f64 }) }
+        }
+        (.Int(x), .Int(y)) => .Int(match function {
+            "math.bitAnd" => x & y
+            "math.bitOr" => x | y
+            _ => x ^ y
+        })
+        (.Uint(x), .Uint(y)) => .Uint(match function {
+            "math.bitAnd" => x & y
+            "math.bitOr" => x | y
+            _ => x ^ y
+        })
+        (.Int(x), _) => match function {
+            "math.abs" => if x == cel.number.MIN_INT { fail cel.value.failed("integer overflow") } else { .Int(x.abs()) }
+            "math.bitNot" => .Int(x ^ -1)
+            "math.sqrt" => .Double(x.to_f64().sqrt())
+            _ => .Int(if x > 0 { 1i64 } else if x < 0 { -1i64 } else { 0i64 })
+        }
+        (.Uint(x), _) => match function {
+            "math.abs" => .Uint(x)
+            "math.bitNot" => .Uint(x ^ 18446744073709551615)
+            "math.sqrt" => .Double(x.to_f64().sqrt())
+            _ => .Uint(if x > 0 { 1u64 } else { 0u64 })
+        }
+        _ => fail cel.value.no_overload()
+    }
+}
+
+priv fn address(v: cel.value.Value) -> cel.network.Address fails { cel.value.Failed } {
+    if v is .Address(a) { return a }
+    cel.network.parse_address(text(v)) catch { cel.network.Unfit { message } => fail cel.value.failed(message) }
+}
+
+priv fn block(v: cel.value.Value) -> cel.network.Block fails { cel.value.Failed } {
+    if v is .Block(b) { return b }
+    cel.network.parse_block(text(v)) catch { cel.network.Unfit { message } => fail cel.value.failed(message) }
+}
+
+priv fn is_address(v: cel.value.Value) -> bool {
+    address(v) catch { _ => return false }
+    true
+}
+
+priv fn is_block(v: cel.value.Value) -> bool {
+    block(v) catch { _ => return false }
+    true
+}
+
+pub fn network(function: str, a: cel.value.Value, b: cel.value.Value) -> cel.value.Value fails { cel.value.Failed } {
+    match function {
+        "ip" => if a is .Block(c) { .Address(c.address) } else { .Address(address(a)?) }
+        "cidr" => .Block(block(a)?)
+        "ip.isCanonical" => .Bool(address(a)?.format() == text(a))
+        "isIP" => .Bool(is_address(a))
+        "isCIDR" => .Bool(is_block(a))
+        "containsIP" => .Bool(block(a)?.contains(address(b)?))
+        "containsCIDR" => .Bool(block(a)?.covers(block(b)?))
+        "masked" => .Block(block(a)?.masked())
+        "prefixLength" => .Int(block(a)?.bits)
+        "isMask" => .Bool(block(a)?.address == block(a)?.masked().address)
+        "family" => .Int(if address(a)?.is_v4 { 4i64 } else { 6i64 })
+        "isUnspecified" => .Bool(address(a)?.is_unspecified())
+        "isLoopback" => .Bool(address(a)?.is_loopback())
+        "isGlobalUnicast" => .Bool(address(a)?.is_global_unicast())
+        "isLinkLocalMulticast" => .Bool(address(a)?.is_link_local_multicast())
+        _ => .Bool(address(a)?.is_link_local_unicast())
+    }
+}

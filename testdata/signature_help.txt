@@ -1,0 +1,65 @@
+# The signatures of the call around a position.
+$ serve
+> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"initializationOptions":{"extensions":["strings"]}}}
+< {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"completionProvider":{"triggerCharacters":["."],"completionItem":{"labelDetailsSupport":true}},"signatureHelpProvider":{"triggerCharacters":["(",","]},"definitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix"]},"documentFormattingProvider":true,"documentRangeFormattingProvider":{"rangesSupport":true},"renameProvider":{"prepareProvider":true},"foldingRangeProvider":true,"selectionRangeProvider":true,"linkedEditingRangeProvider":true,"semanticTokensProvider":{"legend":{"tokenTypes":["namespace","type","enumMember","variable","property","function","method","macro","keyword","comment","string","number","operator"],"tokenModifiers":["declaration","defaultLibrary"]},"full":true},"inlayHintProvider":true,"workspace":{"textDocumentContent":{"schemes":["cells-proto"]}}},"serverInfo":{"name":"cells","version":"0.9.0"}}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///signature_help/after_comma.cel","languageId":"cel","version":1,"text":"\"str\".contains(\"x\")\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///signature_help/after_comma.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":2,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/after_comma.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":2,"result":null}
+> {"jsonrpc":"2.0","id":17,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/after_comma.cel"},"position":{"line":0,"character":15}}}
+< {"jsonrpc":"2.0","id":17,"result":{"signatures":[{"label":"string.contains(string) -> bool","parameters":[{"label":"string"}]}],"activeSignature":0,"activeParameter":0}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///signature_help/global_function.cel","languageId":"cel","version":1,"text":"size(\"hello\")\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///signature_help/global_function.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":23,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/global_function.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":23,"result":null}
+> {"jsonrpc":"2.0","id":28,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/global_function.cel"},"position":{"line":0,"character":5}}}
+< {"jsonrpc":"2.0","id":28,"result":{"signatures":[{"label":"size(bytes) -> int","parameters":[{"label":"bytes"}]},{"label":"size(list(<A>)) -> int","parameters":[{"label":"list(<A>)"}]},{"label":"size(map(<A>, <B>)) -> int","parameters":[{"label":"map(<A>, <B>)"}]},{"label":"size(string) -> int","parameters":[{"label":"string"}]}],"activeSignature":3,"activeParameter":0}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///signature_help/member_function.cel","languageId":"cel","version":1,"text":"\"hello\".startsWith(\"he\")\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///signature_help/member_function.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":38,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/member_function.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":38,"result":null}
+> {"jsonrpc":"2.0","id":57,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/member_function.cel"},"position":{"line":0,"character":19}}}
+< {"jsonrpc":"2.0","id":57,"result":{"signatures":[{"label":"string.startsWith(string) -> bool","parameters":[{"label":"string"}]}],"activeSignature":0,"activeParameter":0}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///signature_help/multiple_params.cel","languageId":"cel","version":1,"text":"\"test\".matches(\"[a-z]+\")\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///signature_help/multiple_params.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":64,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/multiple_params.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":64,"result":null}
+> {"jsonrpc":"2.0","id":79,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/multiple_params.cel"},"position":{"line":0,"character":15}}}
+< {"jsonrpc":"2.0","id":79,"result":{"signatures":[{"label":"string.matches(string) -> bool","parameters":[{"label":"string"}]}],"activeSignature":0,"activeParameter":0}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///signature_help/nested_calls.cel","languageId":"cel","version":1,"text":"int(string(42))\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///signature_help/nested_calls.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":90,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/nested_calls.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":90,"result":null}
+> {"jsonrpc":"2.0","id":94,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/nested_calls.cel"},"position":{"line":0,"character":4}}}
+< {"jsonrpc":"2.0","id":94,"result":{"signatures":[{"label":"int(int) -> int","parameters":[{"label":"int"}]},{"label":"int(double) -> int","parameters":[{"label":"double"}]},{"label":"int(google.protobuf.Duration) -> int","parameters":[{"label":"google.protobuf.Duration"}]},{"label":"int(string) -> int","parameters":[{"label":"string"}]},{"label":"int(google.protobuf.Timestamp) -> int","parameters":[{"label":"google.protobuf.Timestamp"}]},{"label":"int(uint) -> int","parameters":[{"label":"uint"}]}],"activeSignature":3,"activeParameter":0}}
+> {"jsonrpc":"2.0","id":101,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/nested_calls.cel"},"position":{"line":0,"character":11}}}
+< {"jsonrpc":"2.0","id":101,"result":{"signatures":[{"label":"string(string) -> string","parameters":[{"label":"string"}]},{"label":"string(bool) -> string","parameters":[{"label":"bool"}]},{"label":"string(bytes) -> string","parameters":[{"label":"bytes"}]},{"label":"string(double) -> string","parameters":[{"label":"double"}]},{"label":"string(google.protobuf.Duration) -> string","parameters":[{"label":"google.protobuf.Duration"}]},{"label":"string(int) -> string","parameters":[{"label":"int"}]},{"label":"string(google.protobuf.Timestamp) -> string","parameters":[{"label":"google.protobuf.Timestamp"}]},{"label":"string(uint) -> string","parameters":[{"label":"uint"}]}],"activeSignature":5,"activeParameter":0}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///signature_help/not_a_call.cel","languageId":"cel","version":1,"text":"\"hello\"(\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///signature_help/not_a_call.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":7},"end":{"line":0,"character":8}},"severity":1,"source":"cells","message":"Syntax error: extraneous input '(' expecting <EOF>"}]}}
+> {"jsonrpc":"2.0","id":107,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/not_a_call.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":107,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///signature_help/outside_call.cel","languageId":"cel","version":1,"text":"size(\"hello\") + 5\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///signature_help/outside_call.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":117,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/outside_call.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":117,"result":null}
+> {"jsonrpc":"2.0","id":122,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/outside_call.cel"},"position":{"line":0,"character":5}}}
+< {"jsonrpc":"2.0","id":122,"result":{"signatures":[{"label":"size(bytes) -> int","parameters":[{"label":"bytes"}]},{"label":"size(list(<A>)) -> int","parameters":[{"label":"list(<A>)"}]},{"label":"size(map(<A>, <B>)) -> int","parameters":[{"label":"map(<A>, <B>)"}]},{"label":"size(string) -> int","parameters":[{"label":"string"}]}],"activeSignature":3,"activeParameter":0}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///signature_help/past_line_end.cel","languageId":"cel","version":1,"text":"size(\r\n  \"hello\")\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///signature_help/past_line_end.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":136,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/past_line_end.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":136,"result":null}
+> {"jsonrpc":"2.0","id":141,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/past_line_end.cel"},"position":{"line":0,"character":5}}}
+< {"jsonrpc":"2.0","id":141,"result":{"signatures":[{"label":"size(bytes) -> int","parameters":[{"label":"bytes"}]},{"label":"size(list(<A>)) -> int","parameters":[{"label":"list(<A>)"}]},{"label":"size(map(<A>, <B>)) -> int","parameters":[{"label":"map(<A>, <B>)"}]},{"label":"size(string) -> int","parameters":[{"label":"string"}]}],"activeSignature":3,"activeParameter":0}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///signature_help/type_conversion.cel","languageId":"cel","version":1,"text":"int(\"42\")\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///signature_help/type_conversion.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":155,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/type_conversion.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":155,"result":null}
+> {"jsonrpc":"2.0","id":159,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/type_conversion.cel"},"position":{"line":0,"character":4}}}
+< {"jsonrpc":"2.0","id":159,"result":{"signatures":[{"label":"int(int) -> int","parameters":[{"label":"int"}]},{"label":"int(double) -> int","parameters":[{"label":"double"}]},{"label":"int(google.protobuf.Duration) -> int","parameters":[{"label":"google.protobuf.Duration"}]},{"label":"int(string) -> int","parameters":[{"label":"string"}]},{"label":"int(google.protobuf.Timestamp) -> int","parameters":[{"label":"google.protobuf.Timestamp"}]},{"label":"int(uint) -> int","parameters":[{"label":"uint"}]}],"activeSignature":3,"activeParameter":0}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///signature_help/unknown_function.cel","languageId":"cel","version":1,"text":"unknown_func(42)\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///signature_help/unknown_function.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":12}},"severity":2,"source":"cells","message":"undeclared reference to 'unknown_func'"}]}}
+> {"jsonrpc":"2.0","id":166,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///signature_help/unknown_function.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":166,"result":null}
+> {"jsonrpc":"2.0","id":184,"method":"shutdown"}
+< {"jsonrpc":"2.0","id":184,"result":null}
+> {"jsonrpc":"2.0","method":"exit"}

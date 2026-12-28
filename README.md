@@ -5,8 +5,10 @@ It operates on individual `.cel` files, providing various LSP features.
 
 ## Installation
 
+`cells` is written in [Blood](https://github.com/anomalyco/blood). With `blood` [installed](https://github.com/anomalyco/blood#get-started) and `~/.local/bin` on your `PATH`, run this in a checkout:
+
 ```console
-$ go install go.vanburen.xyz/cells/cmd/cells@latest
+$ just install
 ```
 
 ## Features
@@ -91,8 +93,8 @@ $ cells definition file.cel:1:1
 cel.yaml:5:11
 ```
 
-CEL has nothing to import, and every standard-library and extension function is
-defined in Go, so the names with a definition to point at are the ones
+CEL has nothing to import, and standard-library and extension functions have no
+source to show, so the names with a definition to point at are the ones
 [a configuration](#environment) declared — its `variables` and `functions`
 entries — and the ones a macro binds, such as the `x` in `list.map(x, x * 2)`
 or the `v` in `cel.bind(v, ..., ...)`, which resolve within the file itself.
@@ -109,20 +111,12 @@ $ cells rename --new-name=newVar --write file.cel:1:1
 
 ### `cells version`
 
-Show what this binary was built from. The Go toolchain records it; nothing is
-stamped by hand. `cells --version` prints the same.
+Show the version. `cells --version` prints the same.
 
 ```console
 $ cells version
-cells    v0.4.0
-revision 8d6dbb7fb8d4
-built    2026-09-11T18:08:46Z
-go       go1.27.1
+cells 0.9.0
 ```
-
-A binary installed from a module tag reports that tag and carries no revision.
-One built from a checkout reports the revision it came from, marked when the
-tree had uncommitted changes.
 
 ### Exit codes
 

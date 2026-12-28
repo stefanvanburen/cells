@@ -1,0 +1,853 @@
+namespace cel.yaml
+
+// Reads YAML as go.yaml.in/yaml/v3 does, so that positions, tags and errors are
+// the ones Go programs show. Comments are not kept.
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Document
+    Sequence
+    Mapping
+    Scalar
+    Alias
+}
+
+pub struct Node {
+    pub kind: Kind
+    /// The short tag, such as `!!str`, which for a plain scalar is worked out
+    /// from its value. Empty for documents and aliases.
+    pub tag: str = ""
+    /// The text of a scalar, or the name an alias refers to.
+    pub value: str = ""
+    pub style: Style = .Plain
+    /// Whether the tag is written in the document.
+    pub tagged: bool = false
+    /// Whether a sequence or mapping is written in brackets.
+    pub flow: bool = false
+    /// The name aliases refer to the node by, if it has one.
+    pub anchor: str = ""
+    /// The node an alias stands for, as an index into [Document.nodes].
+    pub target: Option<u64> = .None
+    /// Indexes into [Document.nodes]. A mapping has its keys and values by turns.
+    pub children: Vec<u64> = []
+    /// Where the node starts, counting lines and characters from 1.
+    pub line: i64
+    pub column: i64
+}
+
+pub struct Document {
+    pub nodes: Vec<Node> = []
+    /// The document node, whose one child is the content. Nothing if the input
+    /// has no document.
+    pub root: Option<u64> = .None
+}
+
+/// The node that the document holds, if it has one.
+pub fn Document.content(d: Document) -> Option<u64> {
+    let children = d.nodes[d.root?].children
+    if children.is_empty() { .None } else { .Some(children[0]) }
+}
+
+/// Why text could not be read, in the words of the Go library.
+pub struct Error {
+    pub message: str
+}
+
+/// Whether the node is a string whatever its text looks like.
+pub fn Node.is_text(n: Node) -> bool { n.kind == .Scalar && n.tag == "!!str" }
+
+/// The short tag of a node, which for an alias is that of what it stands for.
+pub fn Document.short_tag(d: Document, node: u64) -> str {
+    let i = d.nodes[node].target ?? node
+    d.nodes[i].tag.clone()
+}
+
+/// What the parser is to read next.
+@derive(Copy, Eq)
+priv enum State {
+    StreamStart
+    DocumentStart
+    /// What starts a document that has no `---`.
+    DocumentNode
+    DocumentContent
+    DocumentEnd
+    BlockSequenceFirst
+    BlockSequence
+    IndentlessSequence
+    BlockMappingFirst
+    BlockMappingKey
+    BlockMappingValue
+    FlowSequenceFirst
+    FlowSequence
+    FlowPairKey
+    FlowPairValue
+    FlowPairEnd
+    FlowMappingFirst
+    FlowMappingKey
+    FlowMappingValue
+    FlowMappingNoValue
+}
+
+@derive(Copy, Eq)
+priv enum EventKind {
+    StreamStart
+    StreamEnd
+    DocumentStart
+    DocumentEnd
+    Alias
+    Scalar
+    Sequence
+    Mapping
+    /// The end of a sequence or mapping.
+    End
+}
+
+priv struct Event {
+    kind: EventKind
+    start: Mark
+    anchor: Vec<u8> = []
+    tag: Vec<u8> = []
+    value: Vec<u8> = []
+    style: Style = .Plain
+    flow: bool = false
+}
+
+priv struct TagPrefix {
+    handle: Vec<u8>
+    prefix: Vec<u8>
+}
+
+priv struct Parser {
+    scanner: Scanner
+    state: State = .StreamStart
+    /// What to go on with after the nodes being read.
+    states: Vec<State> = []
+    /// Where the open collections start.
+    marks: Vec<Mark> = []
+    prefixes: Vec<TagPrefix> = []
+    /// How many comments head the next node, and whether an empty line follows
+    /// the last of them.
+    headings: u64 = 0
+    spaced: bool = false
+}
+
+priv fn parse_error(mut p: Parser, at: Mark, problem: str) -> Halt {
+    p.scanner.failing = .Parser
+    p.scanner.problem = problem.clone()
+    p.scanner.problem_line = at.line
+    Halt {}
+}
+
+/// The error for a problem in the construct that starts at `context`.
+priv fn context_error(mut p: Parser, context: Mark, at: Mark, problem: str) -> Halt {
+    p.scanner.context_line = context.line
+    parse_error(mut p, at, problem)
+}
+
+/// The next token, along with which come the comments before it.
+priv fn peek(mut p: Parser) -> Place fails { Halt } {
+    if !p.scanner.ready { fetch_more(mut p.scanner)? }
+    let token = p.scanner.tokens[p.scanner.head].place
+    while p.scanner.comments_head < p.scanner.comments.len() {
+        let i = p.scanner.comments_head
+        let c = p.scanner.comments[i]
+        if token.start.index < c.token_index { break }
+        if c.kind == .Head {
+            if token.kind == .BlockEnd { break }
+            p.headings += 1
+            p.spaced = c.spaced
+        }
+        p.scanner.comments[i] = Comment {}
+        p.scanner.comments_head += 1
+    }
+    token
+}
+
+/// Passes the token that [peek] gave.
+priv fn pass(mut p: Parser) {
+    p.scanner.ready = false
+    p.scanner.parsed += 1
+    p.scanner.head += 1
+}
+
+/// Goes back to what the node being read is part of.
+priv fn leave(mut p: Parser) {
+    if p.states.try_pop() is .Some(state) { p.state = state }
+}
+
+priv fn next_event(mut p: Parser) -> Event fails { Halt } {
+    match p.state {
+        .StreamStart => {
+            let token = peek(mut p)?
+            p.state = .DocumentStart
+            pass(mut p)
+            Event { kind: .StreamStart, start: token.start }
+        }
+        .DocumentStart => parse_document_start(mut p)?
+        .DocumentNode => parse_node(mut p, true, false)?
+        .DocumentContent => {
+            let token = peek(mut p)?
+            match token.kind {
+                .VersionDirective | .TagDirective | .DocumentStart | .DocumentEnd | .StreamEnd => {
+                    leave(mut p)
+                    empty_scalar(token.start)
+                }
+                _ => parse_node(mut p, true, false)?
+            }
+        }
+        .DocumentEnd => {
+            let token = peek(mut p)?
+            Event { kind: .DocumentEnd, start: token.start }
+        }
+        .BlockSequenceFirst => {
+            open(mut p)?
+            parse_block_sequence(mut p)?
+        }
+        .BlockSequence => parse_block_sequence(mut p)?
+        .IndentlessSequence => parse_indentless_sequence(mut p)?
+        .BlockMappingFirst => {
+            open(mut p)?
+            parse_block_mapping_key(mut p)?
+        }
+        .BlockMappingKey => parse_block_mapping_key(mut p)?
+        .BlockMappingValue => parse_block_mapping_value(mut p)?
+        .FlowSequenceFirst => {
+            open(mut p)?
+            parse_flow_sequence(mut p, true)?
+        }
+        .FlowSequence => parse_flow_sequence(mut p, false)?
+        .FlowPairKey => parse_flow_pair_key(mut p)?
+        .FlowPairValue => parse_flow_pair_value(mut p)?
+        .FlowPairEnd => {
+            let token = peek(mut p)?
+            p.state = .FlowSequence
+            Event { kind: .End, start: token.start }
+        }
+        .FlowMappingFirst => {
+            open(mut p)?
+            parse_flow_mapping_key(mut p, true)?
+        }
+        .FlowMappingKey => parse_flow_mapping_key(mut p, false)?
+        .FlowMappingValue => parse_flow_mapping_value(mut p)?
+        .FlowMappingNoValue => {
+            let token = peek(mut p)?
+            p.state = .FlowMappingKey
+            empty_scalar(token.start)
+        }
+    }
+}
+
+priv fn empty_scalar(start: Mark) -> Event { Event { kind: .Scalar, start } }
+
+/// Passes the token that starts a collection.
+priv fn open(mut p: Parser) fails { Halt } {
+    let token = peek(mut p)?
+    p.marks.push(token.start)
+    pass(mut p)
+}
+
+/// Passes the token that ends a collection.
+priv fn close(mut p: Parser, token: Place) -> Event {
+    leave(mut p)
+    let _ = p.marks.try_pop()
+    pass(mut p)
+    Event { kind: .End, start: token.start }
+}
+
+/// The error for a collection that goes on with something else than it can.
+priv fn collection_error(mut p: Parser, token: Place, problem: str) -> Halt {
+    context_error(mut p, p.marks[p.marks.len() - 1], token.start, problem)
+}
+
+priv fn parse_document_start(mut p: Parser) -> Event fails { Halt } {
+    let token = peek(mut p)?
+    let start = token.start
+    if token.kind == .StreamEnd { return Event { kind: .StreamEnd, start } }
+    let implicit = token.kind != .VersionDirective && token.kind != .TagDirective && token.kind != .DocumentStart
+    parse_directives(mut p)?
+    p.states.push(.DocumentEnd)
+    if implicit {
+        p.state = .DocumentNode
+        // Comments with an empty line after them head the document instead.
+        if p.spaced { p.headings = 0 }
+    } else {
+        token = peek(mut p)?
+        if token.kind != .DocumentStart { fail parse_error(mut p, token.start, "did not find expected <document start>") }
+        p.state = .DocumentContent
+        pass(mut p)
+    }
+    Event { kind: .DocumentStart, start }
+}
+
+priv fn parse_directives(mut p: Parser) fails { Halt } {
+    let versioned = false
+    let token = peek(mut p)?
+    while token.kind == .VersionDirective || token.kind == .TagDirective {
+        let i = p.scanner.head
+        if token.kind == .VersionDirective {
+            if versioned { fail parse_error(mut p, token.start, "found duplicate %YAML directive") }
+            if p.scanner.tokens[i].major != 1 || p.scanner.tokens[i].minor != 1 { fail parse_error(mut p, token.start, "found incompatible YAML document") }
+            versioned = true
+        } else {
+            let handle = p.scanner.tokens[i].value.clone()
+            if find_prefix(p, handle) is .Some(_) { fail parse_error(mut p, token.start, "found duplicate %TAG directive") }
+            p.prefixes.push(TagPrefix { handle, prefix: p.scanner.tokens[i].suffix.clone() })
+        }
+        pass(mut p)
+        token = peek(mut p)?
+    }
+    let single: Vec<u8> = b"!"
+    let double: Vec<u8> = b"!!"
+    if find_prefix(p, single) is .None { p.prefixes.push(TagPrefix { handle: single, prefix: b"!" }) }
+    if find_prefix(p, double) is .None { p.prefixes.push(TagPrefix { handle: double, prefix: b"tag:yaml.org,2002:" }) }
+}
+
+/// The index of the prefix a tag handle stands for.
+priv fn find_prefix(p: Parser, handle: Vec<u8>) -> Option<u64> { p.prefixes.find_index { x => x.handle == handle } }
+
+/// The text of the next token.
+priv fn token_value(p: Parser) -> Vec<u8> { p.scanner.tokens[p.scanner.head].value.clone() }
+
+/// Reads a node, or the start of one that is a collection. A sequence that is
+/// the value of a mapping can be `indentless`.
+priv fn parse_node(mut p: Parser, block: bool, indentless: bool) -> Event fails { Halt } {
+    let token = peek(mut p)?
+    if token.kind == .Alias {
+        leave(mut p)
+        p.headings = 0
+        let anchor = token_value(p)
+        pass(mut p)
+        return Event { kind: .Alias, start: token.start, anchor }
+    }
+    let start = token.start
+    let anchor: Vec<u8> = []
+    let tag_token: Option<Token> = .None
+    if token.kind == .Anchor {
+        anchor = token_value(p)
+        pass(mut p)
+        token = peek(mut p)?
+    }
+    if token.kind == .Tag {
+        tag_token = .Some(p.scanner.tokens[p.scanner.head].clone())
+        pass(mut p)
+        token = peek(mut p)?
+        if token.kind == .Anchor && anchor.is_empty() {
+            anchor = token_value(p)
+            pass(mut p)
+            token = peek(mut p)?
+        }
+    }
+    let tag: Vec<u8> = []
+    if tag_token is .Some(t) {
+        if !t.value.is_empty() {
+            let .Some(i) = find_prefix(p, t.value) else {
+                fail context_error(mut p, start, t.place.start, "found undefined tag handle")
+            }
+            tag.append_copy(p.prefixes[i].prefix)
+        }
+        tag.append_copy(t.suffix)
+    }
+    if indentless && token.kind == .BlockEntry {
+        p.state = .IndentlessSequence
+        return Event { kind: .Sequence, start, anchor, tag }
+    }
+    match token.kind {
+        .Scalar => {
+            leave(mut p)
+            p.headings = 0
+            let value = token_value(p)
+            let style = p.scanner.tokens[p.scanner.head].style
+            pass(mut p)
+            return Event { kind: .Scalar, start, anchor, tag, value, style }
+        }
+        .FlowSequenceStart => {
+            p.headings = 0
+            p.state = .FlowSequenceFirst
+            return Event { kind: .Sequence, start, anchor, tag, flow: true }
+        }
+        .FlowMappingStart => {
+            p.headings = 0
+            p.state = .FlowMappingFirst
+            return Event { kind: .Mapping, start, anchor, tag, flow: true }
+        }
+        .BlockSequenceStart if block => {
+            p.state = .BlockSequenceFirst
+            return Event { kind: .Sequence, start, anchor, tag }
+        }
+        .BlockMappingStart if block => {
+            p.state = .BlockMappingFirst
+            return Event { kind: .Mapping, start, anchor, tag }
+        }
+        _ => ()
+    }
+    if anchor.is_empty() && tag.is_empty() { fail context_error(mut p, start, token.start, "did not find expected node content") }
+    leave(mut p)
+    Event { kind: .Scalar, start, anchor, tag }
+}
+
+/// Passes the `-` of a sequence entry. The comments before it head the
+/// collection the entry holds, if it is one, and not what is in that.
+priv fn pass_entry(mut p: Parser) {
+    let before = p.headings
+    pass(mut p)
+    if before == 0 { return }
+    // Scanning goes on past an error here, and a later one can take its place.
+    let token = peek(mut p) catch { Halt {} => return }
+    if token.kind == .BlockSequenceStart || token.kind == .BlockMappingStart { p.headings -= before }
+}
+
+priv fn parse_block_sequence(mut p: Parser) -> Event fails { Halt } {
+    let token = peek(mut p)?
+    if token.kind == .BlockEnd { return close(mut p, token) }
+    if token.kind != .BlockEntry { fail collection_error(mut p, token, "did not find expected '-' indicator") }
+    let mark = token.end
+    pass_entry(mut p)
+    token = peek(mut p)?
+    if token.kind == .BlockEntry || token.kind == .BlockEnd {
+        p.state = .BlockSequence
+        return empty_scalar(mark)
+    }
+    p.states.push(.BlockSequence)
+    parse_node(mut p, true, false)?
+}
+
+priv fn parse_indentless_sequence(mut p: Parser) -> Event fails { Halt } {
+    let token = peek(mut p)?
+    if token.kind != .BlockEntry {
+        leave(mut p)
+        return Event { kind: .End, start: token.start }
+    }
+    let mark = token.end
+    pass_entry(mut p)
+    token = peek(mut p)?
+    if token.kind == .BlockEntry || ends_item(token) {
+        p.state = .IndentlessSequence
+        return empty_scalar(mark)
+    }
+    p.states.push(.IndentlessSequence)
+    parse_node(mut p, true, false)?
+}
+
+/// Whether a token shows that a key or value of a block mapping is over.
+priv fn ends_item(token: Place) -> bool { token.kind is .Key | .Value | .BlockEnd }
+
+/// Reads what is after a `?`, `:` or implicit key of a block mapping.
+priv fn parse_block_item(mut p: Parser, token: Place, next: State) -> Event fails { Halt } {
+    pass(mut p)
+    if ends_item(peek(mut p)?) {
+        p.state = next
+        return empty_scalar(token.end)
+    }
+    p.states.push(next)
+    parse_node(mut p, true, true)?
+}
+
+priv fn parse_block_mapping_key(mut p: Parser) -> Event fails { Halt } {
+    let token = peek(mut p)?
+    if token.kind == .Key { return parse_block_item(mut p, token, .BlockMappingValue)? }
+    if token.kind != .BlockEnd { fail collection_error(mut p, token, "did not find expected key") }
+    p.headings = 0
+    close(mut p, token)
+}
+
+priv fn parse_block_mapping_value(mut p: Parser) -> Event fails { Halt } {
+    let token = peek(mut p)?
+    if token.kind == .Value { return parse_block_item(mut p, token, .BlockMappingKey)? }
+    p.state = .BlockMappingKey
+    empty_scalar(token.start)
+}
+
+priv fn parse_flow_sequence(mut p: Parser, first: bool) -> Event fails { Halt } {
+    let token = peek(mut p)?
+    if token.kind != .FlowSequenceEnd && !first {
+        if token.kind != .FlowEntry { fail collection_error(mut p, token, "did not find expected ',' or ']'") }
+        pass(mut p)
+        token = peek(mut p)?
+    }
+    if token.kind == .FlowSequenceEnd {
+        p.headings = 0
+        return close(mut p, token)
+    }
+    if token.kind == .Key {
+        p.state = .FlowPairKey
+        pass(mut p)
+        return Event { kind: .Mapping, start: token.start, flow: true }
+    }
+    p.states.push(.FlowSequence)
+    parse_node(mut p, false, false)?
+}
+
+priv fn parse_flow_pair_key(mut p: Parser) -> Event fails { Halt } {
+    let token = peek(mut p)?
+    if token.kind is .Value | .FlowEntry | .FlowSequenceEnd {
+        pass(mut p)
+        p.state = .FlowPairValue
+        return empty_scalar(token.end)
+    }
+    p.states.push(.FlowPairValue)
+    parse_node(mut p, false, false)?
+}
+
+priv fn parse_flow_pair_value(mut p: Parser) -> Event fails { Halt } {
+    let token = peek(mut p)?
+    let start = token.start
+    if token.kind == .Value {
+        // Go places an empty value where the slot of the `:` in its token queue
+        // says, which scanning the next token can have put another token in.
+        p.scanner.pinned = .Some(p.scanner.head)
+        p.scanner.pinned_start = start
+        pass(mut p)
+        token = peek(mut p)?
+        p.scanner.pinned = .None
+        if token.kind != .FlowEntry && token.kind != .FlowSequenceEnd {
+            p.states.push(.FlowPairEnd)
+            return parse_node(mut p, false, false)?
+        }
+        start = p.scanner.pinned_start
+    }
+    p.state = .FlowPairEnd
+    empty_scalar(start)
+}
+
+priv fn parse_flow_mapping_key(mut p: Parser, first: bool) -> Event fails { Halt } {
+    let token = peek(mut p)?
+    if token.kind != .FlowMappingEnd && !first {
+        if token.kind != .FlowEntry { fail collection_error(mut p, token, "did not find expected ',' or '}'") }
+        pass(mut p)
+        token = peek(mut p)?
+    }
+    if token.kind == .FlowMappingEnd {
+        p.headings = 0
+        return close(mut p, token)
+    }
+    if token.kind != .Key {
+        p.states.push(.FlowMappingNoValue)
+        return parse_node(mut p, false, false)?
+    }
+    pass(mut p)
+    token = peek(mut p)?
+    if token.kind is .Value | .FlowEntry | .FlowMappingEnd {
+        p.state = .FlowMappingValue
+        return empty_scalar(token.start)
+    }
+    p.states.push(.FlowMappingValue)
+    parse_node(mut p, false, false)?
+}
+
+priv fn parse_flow_mapping_value(mut p: Parser) -> Event fails { Halt } {
+    let token = peek(mut p)?
+    if token.kind == .Value {
+        pass(mut p)
+        token = peek(mut p)?
+        if token.kind != .FlowEntry && token.kind != .FlowMappingEnd {
+            p.states.push(.FlowMappingKey)
+            return parse_node(mut p, false, false)?
+        }
+    }
+    p.state = .FlowMappingKey
+    empty_scalar(token.start)
+}
+
+/// The error for the problem the scanner or parser stopped at.
+priv fn problem(s: Scanner) -> Error {
+    let line = if s.context_line != 0 { s.context_line } else { s.problem_line }
+    if line == 0 { return Error { message: "yaml: ${s.problem}" } }
+    // Go counts lines from 1 in the scanner's errors only.
+    if s.failing == .Scanner { line += 1 }
+    Error { message: "yaml: line $line: ${s.problem}" }
+}
+
+/// Reads the first document in some bytes. What is after it is not looked at,
+/// apart from the few tokens that reading it has to see.
+pub fn parse(bytes: [u8]) -> Document fails { Error } {
+    let p = Parser { scanner: new_scanner(bytes) }
+    let d = Document {}
+    let anchors: Map<str, u64> = Map.new()
+    let parents: Vec<u64> = []
+    loop {
+        let e = next_event(mut p) catch { Halt {} => fail problem(p.scanner) }
+        if p.scanner.failing != .Nothing { fail problem(p.scanner) }
+        let kind: Kind = match e.kind {
+            .StreamStart => continue
+            .StreamEnd | .DocumentEnd => return d
+            .End => {
+                let _ = parents.try_pop()
+                continue
+            }
+            .DocumentStart => .Document
+            .Sequence => .Sequence
+            .Mapping => .Mapping
+            .Scalar => .Scalar
+            .Alias => .Alias
+        }
+        let n = Node { kind, style: e.style, flow: e.flow, line: e.start.line + 1, column: e.start.column + 1 }
+        let anchor = std.text.from_utf8_lossy(e.anchor)
+        let at = d.nodes.len()
+        if kind == .Alias {
+            n.target = anchors.lookup(anchor)
+            if n.target is .None { fail Error { message: "yaml: unknown anchor '$anchor' referenced" } }
+            n.value = anchor
+        } else {
+            n.value = std.text.from_utf8_lossy(e.value)
+            let tag = std.text.from_utf8_lossy(e.tag)
+            n.tagged = !tag.is_empty() && tag != "!"
+            n.tag = if n.tagged { short_tag(tag) } else { default_tag(n) }
+            if !anchor.is_empty() { anchors.insert(anchor.clone(), at) }
+            n.anchor = anchor
+        }
+        if parents.is_empty() { d.root = .Some(at) } else { d.nodes[parents[parents.len() - 1]].children.push(at) }
+        if kind is .Document | .Sequence | .Mapping { parents.push(at) }
+        d.nodes.push(n)
+    }
+}
+
+/// The tag of a node that is written without one.
+priv fn default_tag(n: Node) -> str {
+    match n.kind {
+        .Document | .Alias => ""
+        .Sequence => "!!seq"
+        .Mapping => "!!map"
+        .Scalar => if n.style == .Plain { resolve_plain("", n.value).tag } else { "!!str" }
+    }
+}
+
+priv const LONG_PREFIX: str = "tag:yaml.org,2002:"
+
+priv fn short_tag(tag: str) -> str {
+    if tag.starts_with(LONG_PREFIX) { "!!${tag[LONG_PREFIX.len()..]}" } else { tag.clone() }
+}
+
+/// The keys of a mapping that are there already, as messages in Go's order. Two
+/// keys are the same if they are of one kind and have the same text, so any two
+/// that are sequences or mappings are. Go does not decode what is in a mapping
+/// that has any.
+pub fn duplicate_keys(d: Document, node: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if d.nodes[node].kind != .Mapping { return out }
+    let keys: Vec<u64> = []
+    for i in 0..d.nodes[node].children.len() {
+        if i % 2 == 0 { keys.push(d.nodes[node].children[i]) }
+    }
+    for i in 0..keys.len() {
+        for j in i + 1..keys.len() {
+            let (first, second) = (keys[i], keys[j])
+            if d.nodes[first].kind != d.nodes[second].kind || d.nodes[first].value != d.nodes[second].value { continue }
+            let name = cel.quote.quote(d.nodes[second].value)
+            out.push("line ${d.nodes[second].line}: mapping key $name already defined at line ${d.nodes[first].line}")
+        }
+    }
+    out
+}
+
+/// What the text of a scalar stands for.
+pub enum Value {
+    Null
+    Bool(bool)
+    Int(i64)
+    /// An integer past the largest `i64`.
+    Uint(u64)
+    Float(f64)
+    Text(str)
+    Timestamp
+    /// The `<<` that merges a mapping into another.
+    Merge
+}
+
+pub struct Resolved {
+    pub tag: str
+    pub value: Value
+}
+
+/// Works out what the text of a scalar with a tag stands for, or of one without
+/// if the tag is empty. The text under a tag that YAML does not define is kept,
+/// and so is that of `!!binary`, which is not decoded. A node for which
+/// [Node.is_text] holds is a string whatever this gives.
+pub fn resolve(tag: str, text: str) -> Resolved fails { Error } {
+    let short = short_tag(tag)
+    match short {
+        "" | "!!str" | "!!bool" | "!!int" | "!!float" | "!!null" | "!!timestamp" => ()
+        _ => return Resolved { tag: short, value: .Text(text.clone()) }
+    }
+    let found = resolve_plain(short, text)
+    if short == "" || short == "!!str" || short == found.tag { return found }
+    if short == "!!float" && found.value is .Int(i) { return Resolved { tag: short, value: .Float(i.to_f64()) } }
+    fail Error { message: "yaml: cannot decode ${found.tag} `$text` as a $short" }
+}
+
+priv fn resolved(tag: str, move value: Value) -> Resolved { Resolved { tag: tag.clone(), value } }
+
+/// What text stands for by the look of it. The short tag it has only rules out
+/// what is not tried: anything but text under `!!str`, and a timestamp under
+/// tags other than `!!timestamp`.
+priv fn resolve_plain(tag: str, text: str) -> Resolved {
+    if tag == "!!str" { return resolved("!!str", .Text(text.clone())) }
+    match text {
+        "" | "~" | "null" | "Null" | "NULL" => return resolved("!!null", .Null)
+        "true" | "True" | "TRUE" => return resolved("!!bool", .Bool(true))
+        "false" | "False" | "FALSE" => return resolved("!!bool", .Bool(false))
+        ".nan" | ".NaN" | ".NAN" => return resolved("!!float", .Float(std.f64.NAN))
+        ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" => return resolved("!!float", .Float(std.f64.INFINITY))
+        "-.inf" | "-.Inf" | "-.INF" => return resolved("!!float", .Float(std.f64.NEG_INFINITY))
+        "<<" => return resolved("!!merge", .Merge)
+        _ => ()
+    }
+    let c = text.byte(0)
+    if c == '.' {
+        if underscores_separate_digits(text) && read_float(text.replace("_", "")) is .Some(f) { return resolved("!!float", .Float(f)) }
+    } else if is_digit(c) || c == '+' || c == '-' {
+        if (tag == "" || tag == "!!timestamp") && is_timestamp(text) { return resolved("!!timestamp", .Timestamp) }
+        let plain = text.replace("_", "")
+        if read_number(plain) is .Some(v) { return resolved(if v is .Float(_) { "!!float" } else { "!!int" }, v) }
+    }
+    resolved("!!str", .Text(text.clone()))
+}
+
+/// Whether each underscore is between two digits.
+priv fn underscores_separate_digits(text: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) != '_' { continue }
+        if i == 0 || i + 1 == text.len() || !is_digit(text.byte(i - 1)) || !is_digit(text.byte(i + 1)) { return false }
+    }
+    true
+}
+
+priv fn read_number(text: str) -> Option<Value> {
+    if read_integer(text, 0) is .Some(v) { return .Some(v) }
+    if read_float(text) is .Some(f) { return .Some(.Float(f)) }
+    // A sign can also follow the prefix of a number that has no sign before it.
+    if text.starts_with("0b") { return read_integer(text[2..], 2) }
+    if text.starts_with("0o") { return read_integer(text[2..], 8) }
+    .None
+}
+
+/// Reads an integer, taking a base of 0 from its prefix.
+priv fn read_integer(text: str, base: u64) -> Option<Value> {
+    let signed = text.starts_with("+") || text.starts_with("-")
+    let from: u64 = if signed { 1 } else { 0 }
+    let .Some(n) = read_digits(text[from..], base) else { return .None }
+    let limit = 1u64 << 63
+    if text.starts_with("-") { return if n > limit { .None } else { .Some(.Int(0u64.wrapping_sub(n).to_i64())) } }
+    if n < limit { return .Some(.Int(n.to_i64())) }
+    if signed { .None } else { .Some(.Uint(n)) }
+}
+
+priv fn read_digits(text: str, base: u64) -> Option<u64> {
+    if text.is_empty() { return .None }
+    let radix = base
+    let from: u64 = 0
+    if base == 0 {
+        radix = 10
+        if text.byte(0) == '0' {
+            let prefixed: u64 = if text.len() < 3 { 0 } else {
+                match std.text.ascii_lower(text.byte(1)) {
+                    'b' => 2
+                    'o' => 8
+                    'x' => 16
+                    _ => 0
+                }
+            }
+            from = if prefixed == 0 { 1 } else { 2 }
+            radix = if prefixed == 0 { 8 } else { prefixed }
+        }
+    }
+    let n: u64 = 0
+    for i in from..text.len() {
+        let .Some(d) = hex_value(text.byte(i)) else { return .None }
+        if d >= radix { return .None }
+        n = (try { n.checked_mul(radix)?.checked_add(d.to_u64())? }).ok() ?? return .None
+    }
+    .Some(n)
+}
+
+/// Reads a decimal number that has digits around or after its point, if it has
+/// one, and that is not too large.
+priv fn read_float(text: str) -> Option<f64> {
+    let i: u64 = 0
+    if text.starts_with("+") || text.starts_with("-") { i = 1 }
+    let whole = digits_from(text, i)
+    i += whole
+    if i < text.len() && text.byte(i) == '.' {
+        let fraction = digits_from(text, i + 1)
+        if whole == 0 && fraction == 0 { return .None }
+        i += 1 + fraction
+    } else if whole == 0 {
+        return .None
+    }
+    if i < text.len() && (text.byte(i) == 'e' || text.byte(i) == 'E') {
+        i += 1
+        if i < text.len() && (text.byte(i) == '+' || text.byte(i) == '-') { i += 1 }
+        let exponent = digits_from(text, i)
+        if exponent == 0 { return .None }
+        i += exponent
+    }
+    if i < text.len() { return .None }
+    let f = std.num.parse_f64(text) catch { std.Malformed { .. } => return .None }
+    if f.is_finite() { .Some(f) } else { .None }
+}
+
+/// How many digits there are from a byte offset on.
+priv fn digits_from(text: str, from: u64) -> u64 {
+    let i = from
+    while i < text.len() && is_digit(text.byte(i)) { i += 1 }
+    i - from
+}
+
+/// Reads a number of one or two digits, moving `at` past it.
+priv fn take_number(text: str, mut at: u64) -> Option<u64> {
+    let count = std.num.min(digits_from(text, at), 2)
+    if count == 0 { return .None }
+    let n: u64 = 0
+    for i in at..at + count { n = n * 10 + (text.byte(i) - '0').to_u64() }
+    at += count
+    .Some(n)
+}
+
+priv fn take_byte(text: str, mut at: u64, b: u8) -> bool {
+    if at >= text.len() || text.byte(at) != b { return false }
+    at += 1
+    true
+}
+
+priv fn days_in(year: u64, month: u64) -> u64 {
+    match month {
+        2 => if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 }
+        4 | 6 | 9 | 11 => 30
+        _ => 31
+    }
+}
+
+/// Whether text is a date, alone or with a time. After a `T` the time has an
+/// offset, and after a space it does not.
+priv fn is_timestamp(text: str) -> bool {
+    if digits_from(text, 0) != 4 { return false }
+    let at: u64 = 4
+    let year: u64 = 0
+    for i in 0..at { year = year * 10 + (text.byte(i) - '0').to_u64() }
+    if !take_byte(text, mut at, '-') { return false }
+    let month = take_number(text, mut at) ?? 0
+    if month == 0 || month > 12 || !take_byte(text, mut at, '-') { return false }
+    let day = take_number(text, mut at) ?? 0
+    if day == 0 || day > days_in(year, month) { return false }
+    if at == text.len() { return true }
+    let zoned = take_byte(text, mut at, 'T') || take_byte(text, mut at, 't')
+    if !zoned {
+        if !take_byte(text, mut at, ' ') { return false }
+        while take_byte(text, mut at, ' ') {}
+    }
+    if (take_number(text, mut at) ?? 24) > 23 || !take_byte(text, mut at, ':') { return false }
+    if (take_number(text, mut at) ?? 60) > 59 || !take_byte(text, mut at, ':') { return false }
+    if (take_number(text, mut at) ?? 60) > 59 { return false }
+    if at < text.len() && (text.byte(at) == '.' || text.byte(at) == ',') {
+        let digits = digits_from(text, at + 1)
+        if digits > 0 { at += 1 + digits }
+    }
+    if zoned && !take_byte(text, mut at, 'Z') && !take_offset(text, mut at) { return false }
+    at == text.len()
+}
+
+/// Passes an offset from UTC such as `+01:30`.
+priv fn take_offset(text: str, mut at: u64) -> bool {
+    if !take_byte(text, mut at, '+') && !take_byte(text, mut at, '-') { return false }
+    if digits_from(text, at) != 2 || (take_number(text, mut at) ?? 25) > 24 || !take_byte(text, mut at, ':') { return false }
+    digits_from(text, at) >= 2 && (take_number(text, mut at) ?? 61) <= 60
+}

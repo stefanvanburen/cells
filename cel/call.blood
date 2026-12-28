@@ -1,0 +1,268 @@
+namespace cel.call
+
+/// Whether a value can be passed for a parameter of type `t`, going by what is
+/// known of it at run time: lists and maps are judged by their first element.
+priv fn suits(h: cel.value.Heap, t: cel.types.Type, v: cel.value.Value) -> bool {
+    if v is .Unknown || v is .Error { return false }
+    if t.nullable && v is .Null { return true }
+    if t.is_dyn() || t.kind == .Param { return true }
+    if t.type_name() != h.type_name(v) { return false }
+    match v {
+        .List(i) => h.lists[i].is_empty() || suits(h, t.params[0], h.lists[i][0])
+        .Map(i) => {
+            let m = h.maps[i]
+            m.keys.is_empty() || suits(h, t.params[0], m.keys[0]) && suits(h, t.params[1], m.values[0])
+        }
+        _ => true
+    }
+}
+
+priv fn suits_all(h: cel.value.Heap, o: cel.decls.Overload, args: Vec<cel.value.Value>) -> bool {
+    if o.args.len() != args.len() { return false }
+    for i in 0..args.len() {
+        if !suits(h, o.args[i], args[i]) && !(o.lax && (args[i] is .Unknown || args[i] is .Error)) { return false }
+    }
+    true
+}
+
+priv fn no_overload_for(h: cel.value.Heap, function: str, args: Vec<cel.value.Value>) -> cel.value.Failed {
+    let types = ""
+    for a in args {
+        if !types.is_empty() { types = "$types, " }
+        types = "$types${h.type_name(a)}"
+    }
+    cel.value.failed("no such overload: $function($types)")
+}
+
+/// Does the checks of the functions that look at the types of their arguments
+/// themselves.
+priv fn check_types(h: cel.value.Heap, function: str, args: Vec<cel.value.Value>) fails { cel.value.Failed } {
+    if function != "flatten" {
+        if !(args[0] is .Text && args[1] is .Text) { fail cel.value.no_overload() }
+    } else if !(args[0] is .List && (args.len() == 1 || args[1] is .Int)) {
+        let depth = if args.len() == 1 { "" } else { cel.value.show_type(h.type_of(args[1])) }
+        fail cel.value.failed("no such overload: ${cel.value.show_type(h.type_of(args[0]))}.flatten($depth)")
+    }
+}
+
+/// Calls a function: the overload given or, if that is empty, the first that
+/// suits the arguments.
+pub fn call(mut h: cel.value.Heap, env: cel.env.Env, function: str, overload: str, args: Vec<cel.value.Value>) -> cel.value.Value needs { std.sys.Fs, std.sys.Env } fails { cel.value.Failed, cel.value.Halt } {
+    if operator(mut h, env, function, args)? is .Some(v) { return v }
+    let own_checks = ["contains", "startsWith", "endsWith", "flatten"]
+    if !overload.is_empty() && own_checks.any({ name => name == function }) {
+        check_types(h, function, args)?
+        return body(mut h, env, function, args)?
+    }
+    if env.functions.get_view(function) is .Some(f) {
+        for o in f.overloads {
+            if (overload.is_empty() || o.id == overload) && env.implemented.contains(o.id) && suits_all(h, o, args) {
+                return body(mut h, env, function, args)?
+            }
+        }
+    }
+    fail no_overload_for(h, function, args)
+}
+
+/// The failure of an operator the first operand does not have.
+priv fn unsupported(function: str, v: cel.value.Value) -> cel.value.Failed {
+    match v {
+        .Text(_) | .Duration(_) | .Timestamp(_) => cel.value.no_overload()
+        _ => cel.value.failed("no such overload: $function")
+    }
+}
+
+priv fn is_number(v: cel.value.Value) -> bool { v is .Int || v is .Uint || v is .Double }
+
+priv fn is_ordered(v: cel.value.Value) -> bool {
+    is_number(v) || v is .Bool || v is .Text || v is .Bytes || v is .Duration || v is .Timestamp
+}
+
+priv fn operator(mut h: cel.value.Heap, env: cel.env.Env, function: str, args: Vec<cel.value.Value>) -> Option<cel.value.Value> fails { cel.value.Failed, cel.value.Halt } {
+    let a = if args.is_empty() { return .None } else { args[0].clone() }
+    let supported = match function {
+        "_+_" => is_number(a) || a is .Text || a is .Bytes || a is .Duration || a is .Timestamp || a is .List
+        "_-_" => is_number(a) || a is .Duration || a is .Timestamp
+        "_*_" | "_/_" => is_number(a)
+        "_%_" => a is .Int || a is .Uint
+        "-_" => a is .Int || a is .Double || a is .Bool || a is .Duration
+        "_<_" | "_<=_" | "_>_" | "_>=_" => is_ordered(a)
+        "size" => h.size(a).is_some() && !(a is .Address) && !(a is .Block)
+        "matches" => a is .Text
+        "!_" | "@in" | "_in_" | "in" | "type" | "dyn" => true
+        _ => return .None
+    }
+    if !supported { fail unsupported(function, a) }
+    let b: cel.value.Value = if args.len() > 1 { args[1].clone() } else { .Null }
+    let v: cel.value.Value = match function {
+        "_+_" => cel.convert.add(mut h, a, b)?
+        "_-_" => cel.convert.subtract(a, b)?
+        "_*_" => cel.convert.multiply(a, b)?
+        "_/_" => cel.convert.divide(a, b)?
+        "_%_" => cel.convert.remainder(a, b)?
+        "-_" => cel.convert.negate(a)?
+        "size" => .Int(h.size(a) ?? 0)
+        "matches" => {
+            let pattern = if b is .Text(s) { s.clone() } else { fail cel.value.no_overload() }
+            let text = if a is .Text(s) { s.clone() } else { "" }
+            .Bool(compile(pattern)?.is_match(text))
+        }
+        "!_" => if a is .Bool(x) { .Bool(!x) } else { fail cel.value.no_overload() }
+        "@in" | "_in_" | "in" => .Bool(cel.convert.contains(mut h, env.schema, b, a)?)
+        "type" => cel.convert.to_kind(h, a, .Type)?
+        "dyn" => a
+        _ => {
+            if cel.convert.is_nan(a) || cel.convert.is_nan(b) { return .Some(.Bool(false)) }
+            let order = cel.convert.compare(a, b)?
+            .Bool(match function {
+                "_<_" => order < 0
+                "_<=_" => order <= 0
+                "_>_" => order > 0
+                _ => order >= 0
+            })
+        }
+    }
+    .Some(v)
+}
+
+pub fn compile(pattern: str) -> cel.regex.Regex fails { cel.value.Failed } {
+    cel.regex.compile(pattern) catch { cel.regex.Error { message } => fail cel.value.failed(message) }
+}
+
+priv fn text(v: cel.value.Value) -> str { if v is .Text(s) { s.clone() } else { "" } }
+
+priv fn int(v: cel.value.Value) -> i64 { if v is .Int(n) { n } else { 0 } }
+
+priv fn body(mut h: cel.value.Heap, env: cel.env.Env, function: str, args: Vec<cel.value.Value>) -> cel.value.Value needs { std.sys.Fs, std.sys.Env } fails { cel.value.Failed, cel.value.Halt } {
+    if function == "optional.none" { return .Optional(.None) }
+    let a = args[0].clone()
+    let b: cel.value.Value = if args.len() > 1 { args[1].clone() } else { .Null }
+    let conversion: Option<cel.types.TypeKind> = match function {
+        "bool" => .Some(.Bool)
+        "bytes" => .Some(.Bytes)
+        "double" => .Some(.Double)
+        "duration" => .Some(.Duration)
+        "int" => .Some(.Int)
+        "string" => .Some(.Text)
+        "timestamp" => .Some(.Timestamp)
+        "uint" => .Some(.Uint)
+        _ => .None
+    }
+    if conversion is .Some(kind) { return cel.convert.to_kind(h, a, kind)? }
+    if function.starts_with("get") { return part_of_time(function, a, b)? }
+    if function.starts_with("math.") { return cel.ext.math(h, function, a, b)? }
+    if function.starts_with("hmac.") { return cel.ext.hmac(function, args)? }
+    match function {
+        "@not_strictly_false" => if a is .Bool { a } else { .Bool(true) }
+        "contains" => .Bool(text(a).contains(text(b)))
+        "startsWith" => .Bool(text(a).starts_with(text(b)))
+        "endsWith" => .Bool(text(a).ends_with(text(b)))
+        "cel.@mapInsert" => {
+            let entries = if a is .Map(i) { h.maps[i].clone() } else { cel.value.Entries.new() }
+            let copy = h.map(entries)
+            if copy is .Map(i) { insert(mut h, i, args)? }
+            copy
+        }
+        "optional.of" => h.optional(a)
+        "optional.ofNonZeroValue" => if h.is_zero(a) { .Optional(.None) } else { h.optional(a) }
+        "value" => {
+            let i = if a is .Optional(.Some(i)) { i } else { fail cel.value.failed("optional.none() dereference") }
+            h.optionals[i].clone()
+        }
+        "hasValue" => {
+            let i = if a is .Optional(.Some(i)) { i } else { return .Bool(false) }
+            if args.len() == 1 { return .Bool(true) }
+            let inner = h.optionals[i].clone()
+            .Bool(cel.convert.equal(mut h, env.schema, inner, b)?)
+        }
+        "optional.unwrap" | "unwrapOpt" => {
+            let out: Vec<cel.value.Value> = []
+            if a is .List(l) {
+                for e in h.lists[l] {
+                    if e is .Optional(inner) {
+                        if inner is .Some(i) { out.push(h.optionals[i].clone()) }
+                    } else { fail cel.value.failed("value ${h.show(e)} is not optional") }
+                }
+            }
+            h.list(out)
+        }
+        "base64.decode" => decoded(text(a), false)?
+        "base64.decodeUrl" => decoded(text(a), true)?
+        "base64.encode" => .Text(encoded(a, .Standard))
+        "base64.encodeUrl" => .Text(encoded(a, .Url))
+        // These cost more than any limit on evaluation.
+        "json.encode" | "json.parse" | "yaml.encode" | "yaml.parse" => fail cel.value.Halt {}
+        "claim" | "presentedBy" | "jwt.parse" => cel.ext.token(mut h, function, args)?
+        "ip" | "cidr" | "ip.isCanonical" | "isIP" | "isCIDR" | "containsIP" | "containsCIDR" | "family" | "masked" | "prefixLength" | "isMask" | "isUnspecified" | "isLoopback" | "isGlobalUnicast" | "isLinkLocalMulticast" | "isLinkLocalUnicast" => cel.ext.network(function, a, b)?
+        "regex.extract" | "regex.extractAll" | "regex.replace" => cel.ext.regex(mut h, function, args)?
+        "format" => .Text(cel.format.format(h, text(a), b, env.libraries.lookup("strings") ?? 0)?)
+        "distinct" | "first" | "last" | "flatten" | "slice" | "lists.range" | "hasAll" | "hasAny" | "hasOnly" | "hasExactly" | "sets.contains" | "sets.equivalent" | "sets.intersects" => cel.ext.lists(mut h, env, function, args)?
+        "reverse" => if a is .List { cel.ext.lists(mut h, env, function, args)? } else { cel.ext.strings(mut h, env, function, args)? }
+        _ => cel.ext.strings(mut h, env, function, args)?
+    }
+}
+
+/// Adds a key and value, or the entries of a map, to map `i` of a heap.
+pub fn insert(mut h: cel.value.Heap, i: u64, args: Vec<cel.value.Value>) fails { cel.value.Failed, cel.value.Halt } {
+    let added = cel.value.Entries.new()
+    if args.len() == 3 { added.set(args[1].clone(), args[2].clone())? } else if args[1] is .Map(j) { added = h.maps[j].clone() }
+    for k in 0..added.keys.len() {
+        if h.maps[i].find(added.keys[k])?.is_some() { fail cel.value.failed("insert failed: key ${h.show(added.keys[k])} already exists") }
+        h.maps[i].set(added.keys[k].clone(), added.values[k].clone())?
+    }
+}
+
+priv fn decoded(s: str, url: bool) -> cel.value.Value fails { cel.value.Failed } {
+    .Bytes(cel.base64.decode_either(s, url, true) catch { cel.base64.Malformed { message } => fail cel.value.failed(message) })
+}
+
+priv fn encoded(v: cel.value.Value, alphabet: std.enc.Base64) -> str { if v is .Bytes(b) { std.enc.base64_str(b, alphabet) } else { "" } }
+
+/// Reads part of a time zone's offset, as in `-08:00`.
+priv fn offset_part(s: str) -> i64 fails { cel.value.Failed } {
+    if cel.number.parse_int(s) is .Some(n) { return n }
+    let digits = if s.starts_with("+") || s.starts_with("-") { s[1..s.len()].clone() } else { s.clone() }
+    let numeric = !digits.is_empty()
+    for b in std.bytes.of_str(digits) {
+        if b < '0' || b > '9' { numeric = false }
+    }
+    let why = if numeric { "value out of range" } else { "invalid syntax" }
+    fail cel.value.failed("strconv.Atoi: parsing ${cel.quote.quote(s)}: $why")
+}
+
+priv fn offset_of(zone: str, second: i64) -> i64 needs { std.sys.Fs, std.sys.Env } fails { cel.value.Failed } {
+    let colon = zone.find(":") ?? return cel.instant.zone_offset(zone, second) catch {
+        cel.instant.Unknown { message } => fail cel.value.failed(message)
+    }
+    let hours = offset_part(zone[0..colon])?
+    let minutes = offset_part(zone[colon + 1..zone.len()])?
+    if hours < -23 || hours > 23 { fail cel.value.failed("timezone offset hours out of range [-23, 23]: $zone") }
+    if minutes < 0 || minutes > 59 { fail cel.value.failed("timezone offset minutes out of range [0, 59]: $zone") }
+    (hours * 60 + (if zone.starts_with("-") { -minutes } else { minutes })) * 60
+}
+
+priv fn part_of_time(function: str, v: cel.value.Value, zone: cel.value.Value) -> cel.value.Value needs { std.sys.Fs, std.sys.Env } fails { cel.value.Failed } {
+    if v is .Duration(n) {
+        return .Int(match function {
+            "getHours" => cel.instant.in_units(n, 3600 * cel.instant.SECOND).to_i64()
+            "getMinutes" => cel.instant.in_units(n, 60 * cel.instant.SECOND).to_i64()
+            "getSeconds" => cel.instant.in_units(n, cel.instant.SECOND).to_i64()
+            _ => n / 1000000
+        })
+    }
+    let t = if v is .Timestamp(t) { t } else { fail cel.value.no_overload() }
+    let offset = if zone is .Text(z) { offset_of(z, t.second)? } else { 0 }
+    let c = cel.instant.civil(t.second, offset)
+    .Int(match function {
+        "getFullYear" => c.year
+        "getMonth" => c.month - 1
+        "getDayOfYear" => c.year_day
+        "getDate" => c.day
+        "getDayOfMonth" => c.day - 1
+        "getDayOfWeek" => c.weekday
+        "getHours" => c.hour
+        "getMinutes" => c.minute
+        "getSeconds" => c.second
+        _ => t.nanos / 1000000
+    })
+}

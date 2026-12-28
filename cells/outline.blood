@@ -1,0 +1,86 @@
+namespace cells
+
+/// A note to show in the text at a position.
+pub struct Hint {
+    pub at: Position
+    pub text: str
+    pub padded: bool = false
+}
+
+/// The type of each name a macro binds, and the value of the whole expression if
+/// it is a constant. Only what is well typed has any.
+pub fn inlay_hints(d: Document) -> Vec<Hint> {
+    let out: Vec<Hint> = []
+    if d.checked is .Some(c) {
+        let a = c.ast
+        each_expr(a, a.root) { e =>
+            for decl in declarations(a, e) {
+                if loop_type(d, a, e, ident_name(a, decl) ?? "") is .Some(t) && d.tokens.written(a, a.exprs[decl].id) is .Some((_, end)) {
+                    out.push(Hint { at: position_at(d.text, end), text: ": ${t.show()}" })
+                }
+            }
+        }
+        if d.constant is .Some(.Value { text }) {
+            let end = d.text.len()
+            while end > 0 && (d.text.byte(end - 1) == '\n' || d.text.byte(end - 1) == '\r') { end -= 1 }
+            let type = d.type_of(a.exprs[a.root].id) ?? cel.types.Type.of(.Dyn)
+            out.push(Hint { at: position_at(d.text, end), text: "→ $text (${type.show()})", padded: true })
+        }
+    }
+    out
+}
+
+/// Lines that can be hidden but for the first of them.
+pub struct Fold {
+    pub start: u64
+    pub end: u64
+    pub is_comment: bool = false
+}
+
+/// What can be folded: brackets, comments on lines of their own that follow one
+/// another, and strings in triple quotes. The closing bracket stays in sight if
+/// it starts its line, with none but others like it before it. Of those that
+/// start on the same line, only the longest counts.
+pub fn folds(text: str) -> Vec<Fold> {
+    let t = Tokens.new(text)
+    let n = t.list.len()
+    // The lines that each token starts and ends on.
+    let lines: Vec<(u64, u64)> = []
+    let line: u64 = 0
+    let offset: u64 = 0
+    for x in t.list {
+        line += text[offset..x.start].count("\n")
+        let first = line
+        line += text[x.start..x.end].count("\n")
+        offset = x.end
+        lines.push((first, line))
+    }
+    let starts_line = Vec.filled(n, false)
+    for i in 0..n { starts_line[i] = i == 0 || lines[i - 1].1 < lines[i].0 }
+    let found: Vec<Fold> = []
+    let i: u64 = 0
+    while i < n {
+        let kind = t.list[i].kind
+        if is_opening(kind) && t.partner(.Some(i)) is .Some(close) {
+            let first = close
+            while first > 0 && is_closing(t.list[first - 1].kind) && lines[first - 1].0 == lines[first].0 { first -= 1 }
+            let end = lines[close].0
+            if starts_line[first] && end > 0 { end -= 1 }
+            found.push(Fold { start: lines[i].0, end })
+        } else if kind == cel.lex.STRING || kind == cel.lex.BYTES {
+            found.push(Fold { start: lines[i].0, end: lines[i].1 })
+        } else if kind == cel.lex.COMMENT && starts_line[i] {
+            let last = i
+            while last + 1 < n && t.list[last + 1].kind == cel.lex.COMMENT && lines[last + 1].0 == lines[last].0 + 1 { last += 1 }
+            found.push(Fold { start: lines[i].0, end: lines[last].0, is_comment: true })
+            i = last
+        }
+        i += 1
+    }
+    let out: Vec<Fold> = []
+    found.sort_by { a, b => a.start.cmp(b.start).then(b.end.cmp(a.end)) }
+    for f in found {
+        if f.end > f.start && (out.is_empty() || out[out.len() - 1].start != f.start) { out.push(f.clone()) }
+    }
+    out
+}

@@ -1,0 +1,184 @@
+namespace cel.library
+
+pub const NEWEST: u64 = 4294967295
+
+pub struct MacroDecl {
+    pub name: str
+    /// -1 for any number of them.
+    pub args: i64
+    pub member: bool
+    pub expansion: cel.parse.Macro
+    pub doc: str = ""
+    pub examples: Vec<str> = []
+}
+
+pub struct Library {
+    pub macros: Vec<MacroDecl> = []
+    pub functions: Vec<cel.decls.Function> = []
+    pub constants: Vec<cel.decls.Variable> = []
+}
+
+priv struct Spec {
+    bytes: Vec<u8>
+    at: u64 = 0
+}
+
+priv fn Spec.type(mut s: Spec) -> cel.types.Type {
+    let start = s.at
+    while s.at < s.bytes.len() && s.bytes[s.at] != '(' && s.bytes[s.at] != ')' && s.bytes[s.at] != ',' { s.at += 1 }
+    let name = std.text.from_utf8_lossy(s.bytes[start..s.at])
+    let params: Vec<cel.types.Type> = []
+    if s.at < s.bytes.len() && s.bytes[s.at] == '(' {
+        while s.bytes[s.at] != ')' {
+            s.at += 1
+            params.push(s.type())
+        }
+        s.at += 1
+    }
+    let kind: cel.types.TypeKind = match name {
+        "dyn" => .Dyn
+        "any" => .Any
+        "bool" => .Bool
+        "bytes" => .Bytes
+        "double" => .Double
+        "duration" => .Duration
+        "int" => .Int
+        "list" => .List
+        "map" => .Map
+        "null_type" => .Null
+        "string" => .Text
+        "timestamp" => .Timestamp
+        "type" => .Type
+        "uint" => .Uint
+        _ => {
+            let bare = if name.starts_with("~") || name.starts_with("&") { name[1..name.len()].clone() } else { "" }
+            if name.starts_with("~") { return cel.types.Type.param(bare) }
+            if name.starts_with("&") { return cel.types.Type.message(bare) }
+            return cel.types.Type.opaque(name, params)
+        }
+    }
+    cel.types.Type { kind, params }
+}
+
+/// Reads a type as the table writes one: `~T` is a type parameter and `&m` the
+/// type of the message `m`.
+priv fn read_type(spec: str) -> cel.types.Type {
+    let s = Spec { bytes: std.bytes.of_str(spec) }
+    s.type()
+}
+
+priv fn expansion(library: str, name: str, args: i64, version: u64) -> cel.parse.Macro {
+    let two = library == "comprehensions"
+    match name {
+        "has" => .Has
+        "all" => if two { .All2 } else { .All }
+        "exists" => if two { .Exists2 } else { .Exists }
+        "exists_one" | "existsOne" => if two { .ExistsOne2 } else { .ExistsOne }
+        "map" => .MapTo
+        "filter" => .Filter
+        "transformList" => .TransformList
+        "transformMap" => .TransformMap
+        "transformMapEntry" => .TransformMapEntry
+        "bind" => .Bind
+        "optMap" => if version >= 4 { .OptMap } else { .OptMapOld }
+        "optFlatMap" => if version >= 4 { .OptFlatMap } else { .OptFlatMapOld }
+        "least" => .Least
+        "greatest" => .Greatest
+        "getExt" => .GetExt
+        "hasExt" => .HasExt
+        _ => .SortBy
+    }
+}
+
+/// What the text of a `D`, `E` or `+` line belongs to.
+@derive(Copy, Eq)
+priv enum Section { Nothing, Macro, Function, Overload }
+
+priv fn add_text(mut to: Library, section: Section, tag: str, line: str, last: str) {
+    let example = tag == "E" || (tag == "+" && last == "E")
+    let list_of = section
+    if !example {
+        if list_of == .Macro { append_line(mut to.macros[to.macros.len() - 1].doc, tag, line) }
+        if list_of == .Function { append_line(mut to.functions[to.functions.len() - 1].doc, tag, line) }
+        return
+    }
+    if list_of == .Macro { append_example(mut to.macros[to.macros.len() - 1].examples, tag, line) }
+    if list_of == .Overload {
+        let f = to.functions.len() - 1
+        let o = to.functions[f].overloads.len() - 1
+        append_example(mut to.functions[f].overloads[o].examples, tag, line)
+    }
+}
+
+priv fn append_line(mut to: str, tag: str, line: str) {
+    if tag == "+" { to.push("\n") }
+    to.push(line)
+}
+
+priv fn append_example(mut to: Vec<str>, tag: str, line: str) {
+    if tag == "+" {
+        append_line(mut to[to.len() - 1], tag, line)
+    } else {
+        to.push(line.clone())
+    }
+}
+
+/// Reads what a version of a library declares, which is nothing for a library
+/// there is none of.
+pub fn load(library: str, version: u64) -> Library {
+    let out = Library {}
+    let inside = false
+    let section: Section = .Nothing
+    let last = ""
+    for line in TABLE.split("\n") {
+        if line.len() < 2 { continue }
+        let tag = line[0..1].clone()
+        if tag == "L" {
+            if inside { break }
+            inside = line[2..line.len()] == library
+            continue
+        }
+        if !inside { continue }
+        if tag == "D" || tag == "E" || tag == "+" {
+            add_text(mut out, section, tag, line[2..line.len()].clone(), last)
+            if tag != "+" { last = tag }
+            continue
+        }
+        let words: Vec<str> = []
+        for w in line.split(" ") { words.push(w.clone()) }
+        match tag {
+            "V" => out.constants.push(cel.decls.Variable {
+                name: words[1].clone(), type: read_type(words[2]), value: .Some(.Text(words[3].clone()))
+            })
+            "M" => {
+                section = .Nothing
+                if (std.text.parse_u64(words[1]) ?? 0) > version { continue }
+                let args = std.text.parse_i64(words[3]) ?? 0
+                section = .Macro
+                out.macros.push(MacroDecl {
+                    name: words[2].clone(), args, member: words[4] == "M"
+                    expansion: expansion(library, words[2], args, version)
+                })
+            }
+            "F" => {
+                section = .Function
+                out.functions.push(cel.decls.Function { name: words[1].clone(), hidden: words.len() > 2 })
+            }
+            _ => {
+                section = .Nothing
+                if (std.text.parse_u64(words[1]) ?? 0) > version { continue }
+                section = .Overload
+                let args: Vec<cel.types.Type> = []
+                for i in 5..words.len() { args.push(read_type(words[i])) }
+                let o = cel.decls.Overload.new(words[2], words[3] == "M", args, read_type(words[4]))
+                o.lax = line.starts_with("O*")
+                out.functions[out.functions.len() - 1].overloads.push(o)
+            }
+        }
+    }
+    let functions = std.mem.take(mut out.functions)
+    for f in functions {
+        if !f.overloads.is_empty() { out.functions.push(f.clone()) }
+    }
+    out
+}

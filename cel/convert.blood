@@ -1,0 +1,264 @@
+namespace cel.convert
+
+priv fn overflow() -> cel.value.Failed { cel.value.failed("integer overflow") }
+
+priv fn unsigned_overflow() -> cel.value.Failed { cel.value.failed("unsigned integer overflow") }
+
+priv fn shift(t: cel.instant.Instant, nanos: i64) -> cel.instant.Instant fails { cel.value.Failed } {
+    let out = t.add(nanos) ?? fail overflow()
+    if out.is_in_range() { out } else { fail cel.value.failed("timestamp overflow") }
+}
+
+priv fn unfit(h: cel.value.Heap, v: cel.value.Value, to: cel.types.TypeKind) -> cel.value.Failed {
+    if v is .Error(e) { return e.clone() }
+    let from = cel.value.show_type(h.type_of(v))
+    cel.value.failed("type conversion error from '$from' to '${cel.types.Type.of(to).type_name()}'")
+}
+
+pub fn to_text(h: cel.value.Heap, v: cel.value.Value) -> str fails { cel.value.Failed } {
+    match v {
+        .Null => "null"
+        .Bool(b) => "$b"
+        .Int(n) => "$n"
+        .Uint(n) => "$n"
+        .Double(x) => cel.number.format_short(x)
+        .Text(s) => s.clone()
+        .Bytes(b) => std.text.from_utf8(b) catch { _ => fail cel.value.failed("invalid UTF-8 in bytes, cannot convert to string") }
+        .Duration(n) => cel.instant.format_seconds(n)
+        .Timestamp(t) => t.format()
+        .Type(t) => t.type_name()
+        .Address(a) => a.format()
+        .Block(b) => b.format()
+        _ => fail unfit(h, v, .Text)
+    }
+}
+
+/// Converts a value to a type of CEL's own.
+pub fn to_kind(h: cel.value.Heap, v: cel.value.Value, kind: cel.types.TypeKind) -> cel.value.Value fails { cel.value.Failed } {
+    match kind {
+        .Text => return .Text(to_text(h, v)?)
+        .Type => return .Type(h.type_of(v))
+        _ => {}
+    }
+    if h.type_of(v).kind == kind { return v.clone() }
+    match (kind, v) {
+        (.Int, .Uint(n)) => if n <= cel.number.MAX_INT.to_u64() { .Int(n.to_i64()) } else { fail overflow() }
+        (.Int, .Double(x)) => .Int(cel.number.to_int(x) ?? fail overflow())
+        (.Int, .Text(s)) => .Int(cel.number.parse_int(s) ?? fail unfit(h, v, kind))
+        (.Int, .Duration(n)) => .Int(n)
+        (.Int, .Timestamp(t)) => .Int(t.second)
+        (.Uint, .Int(n)) => if n >= 0 { .Uint(n.to_u64()) } else { fail unsigned_overflow() }
+        (.Uint, .Double(x)) => .Uint(cel.number.to_uint(x) ?? fail unsigned_overflow())
+        (.Uint, .Text(s)) => .Uint(cel.number.parse_uint(s) ?? fail unfit(h, v, kind))
+        (.Double, .Int(n)) => .Double(n.to_f64())
+        (.Double, .Uint(n)) => .Double(n.to_f64())
+        (.Double, .Text(s)) => .Double(cel.number.parse_float(s) ?? fail unfit(h, v, kind))
+        (.Bool, .Text(s)) => match s {
+            "1" | "t" | "T" | "true" | "TRUE" | "True" => .Bool(true)
+            "0" | "f" | "F" | "false" | "FALSE" | "False" => .Bool(false)
+            _ => fail unfit(h, v, kind)
+        }
+        (.Bytes, .Text(s)) => .Bytes(std.bytes.of_str(s))
+        (.Duration, .Text(s)) => .Duration(cel.instant.parse_duration(s) ?? fail unfit(h, v, kind))
+        (.Timestamp, .Int(n)) => .Timestamp(from_seconds(n)?)
+        (.Timestamp, .Text(s)) => {
+            if !cel.instant.is_well_formed(s) { fail cel.value.failed("invalid RFC 3339 timestamp ${cel.quote.quote(s)}") }
+            let t = cel.instant.parse(s) ?? fail unfit(h, v, kind)
+            from_seconds(t.second)?
+            .Timestamp(t)
+        }
+        _ => fail unfit(h, v, kind)
+    }
+}
+
+pub fn from_seconds(n: i64) -> cel.instant.Instant fails { cel.value.Failed } {
+    if n < cel.instant.MIN_SECOND || n > cel.instant.MAX_SECOND { fail cel.value.failed("timestamp overflow") }
+    cel.instant.Instant { second: n, nanos: 0 }
+}
+
+priv fn number_order(a: cel.value.Value, b: cel.value.Value) -> Option<i64> {
+    let order = match (a, b) {
+        (.Int(x), .Int(y)) => if x < y { -1i64 } else if x > y { 1i64 } else { 0i64 }
+        (.Uint(x), .Uint(y)) => if x < y { -1i64 } else if x > y { 1i64 } else { 0i64 }
+        (.Double(x), .Double(y)) => cel.number.compare(x, y)
+        (.Int(x), .Uint(y)) => if x < 0 || x.to_u64() < y { -1i64 } else if x.to_u64() > y { 1i64 } else { 0i64 }
+        (.Uint(x), .Int(y)) => if y < 0 || x > y.to_u64() { 1i64 } else if x < y.to_u64() { -1i64 } else { 0i64 }
+        (.Double(x), .Int(y)) => cel.number.compare_int(x, y)
+        (.Int(x), .Double(y)) => -cel.number.compare_int(y, x)
+        (.Double(x), .Uint(y)) => cel.number.compare_uint(x, y)
+        (.Uint(x), .Double(y)) => -cel.number.compare_uint(y, x)
+        _ => return .None
+    }
+    .Some(order)
+}
+
+pub fn is_nan(v: cel.value.Value) -> bool { v is .Double(x) && x.is_nan() }
+
+/// Orders two values: negative if the first comes first.
+pub fn compare(a: cel.value.Value, b: cel.value.Value) -> i64 fails { cel.value.Failed } {
+    if number_order(a, b) is .Some(order) {
+        if is_nan(a) || is_nan(b) { fail cel.value.failed("NaN values cannot be ordered") }
+        return order
+    }
+    match (a, b) {
+        (.Bool(x), .Bool(y)) => if x == y { 0i64 } else if y { -1i64 } else { 1i64 }
+        (.Text(x), .Text(y)) => if x < y { -1i64 } else if x > y { 1i64 } else { 0i64 }
+        (.Bytes(x), .Bytes(y)) => if x < y { -1i64 } else if x > y { 1i64 } else { 0i64 }
+        (.Duration(x), .Duration(y)) => if x < y { -1i64 } else if x > y { 1i64 } else { 0i64 }
+        (.Timestamp(x), .Timestamp(y)) => x.compare(y)
+        (_, .Error(e)) => fail e.clone()
+        _ => fail cel.value.no_overload()
+    }
+}
+
+pub fn equal(mut h: cel.value.Heap, s: cel.schema.Schema, a: cel.value.Value, b: cel.value.Value) -> bool fails { cel.value.Halt } {
+    if number_order(a, b) is .Some(order) { return order == 0 && !is_nan(a) && !is_nan(b) }
+    match (a, b) {
+        (.Null, .Null) => true
+        (.Bool(x), .Bool(y)) => x == y
+        (.Text(x), .Text(y)) => x == y
+        (.Bytes(x), .Bytes(y)) => x == y
+        (.Duration(x), .Duration(y)) => x == y
+        (.Timestamp(x), .Timestamp(y)) => x.compare(y) == 0
+        (.Type(x), .Type(y)) => x.type_name() == y.type_name()
+        (.Address(x), .Address(y)) => x == y
+        (.Block(x), .Block(y)) => x == y
+        (.Token(x), .Token(y)) => x == y
+        (.Message(x), .Message(y)) => cel.message.same(mut h, s, x, y)
+        (.Optional(x), .Optional(y)) => {
+            let i = x ?? return y.is_none()
+            let j = y ?? return false
+            let inner = h.optionals[i].clone()
+            let other = h.optionals[j].clone()
+            equal(mut h, s, inner, other)?
+        }
+        (.List(x), .List(y)) => {
+            if h.lists[x].len() != h.lists[y].len() { return false }
+            for i in 0..h.lists[x].len() {
+                let e = h.lists[x][i].clone()
+                let other = h.lists[y][i].clone()
+                if !equal(mut h, s, e, other)? { return false }
+            }
+            true
+        }
+        (.Map(x), .Map(y)) => {
+            if h.maps[x].keys.len() != h.maps[y].keys.len() { return false }
+            for i in 0..h.maps[x].keys.len() {
+                let key = h.maps[x].keys[i].clone()
+                let j = h.maps[y].find(key)? ?? return false
+                let e = h.maps[x].values[i].clone()
+                let other = h.maps[y].values[j].clone()
+                if !equal(mut h, s, e, other)? { return false }
+            }
+            true
+        }
+        // Comparing with an element that cannot be read does not settle whether
+        // what holds it is equal.
+        (.Error(_), _) => true
+        _ => false
+    }
+}
+
+pub fn contains(mut h: cel.value.Heap, s: cel.schema.Schema, within: cel.value.Value, v: cel.value.Value) -> bool fails { cel.value.Failed, cel.value.Halt } {
+    match within {
+        .List(i) => {
+            for j in 0..h.lists[i].len() {
+                let e = h.lists[i][j].clone()
+                if !(e is .Error) && equal(mut h, s, v, e)? { return true }
+            }
+            false
+        }
+        .Map(i) => h.maps[i].find(v)?.is_some()
+        .Error(e) => fail e.clone()
+        _ => fail cel.value.no_overload()
+    }
+}
+
+/// How large the lists of a computation can grow together. cel-go does not
+/// copy what it concatenates, so it can carry on for longer.
+const MAX_ELEMENTS: u64 = 4000000
+
+pub fn add(mut h: cel.value.Heap, a: cel.value.Value, b: cel.value.Value) -> cel.value.Value fails { cel.value.Failed, cel.value.Halt } {
+    match (a, b) {
+        (.Int(x), .Int(y)) => .Int(x.checked_add(y) catch { _ => fail overflow() })
+        (.Uint(x), .Uint(y)) => .Uint(x.checked_add(y) catch { _ => fail unsigned_overflow() })
+        (.Double(x), .Double(y)) => .Double(x + y)
+        (.Text(x), .Text(y)) => {
+            if x.len() + y.len() > MAX_ELEMENTS * 16 { fail cel.value.Halt {} }
+            .Text("$x$y")
+        }
+        (.Bytes(x), .Bytes(y)) => {
+            if x.len() + y.len() > MAX_ELEMENTS * 16 { fail cel.value.Halt {} }
+            let out = x.clone()
+            out.append_copy(y)
+            .Bytes(out)
+        }
+        (.Duration(x), .Duration(y)) => .Duration(x.checked_add(y) catch { _ => fail overflow() })
+        (.Duration(n), .Timestamp(t)) | (.Timestamp(t), .Duration(n)) => .Timestamp(shift(t, n)?)
+        (.List(x), .List(y)) => {
+            if h.lists[x].len() + h.lists[y].len() > MAX_ELEMENTS { fail cel.value.Halt {} }
+            let out = h.lists[x].clone()
+            for e in h.lists[y] { out.push(e.clone()) }
+            h.list(out)
+        }
+        _ => fail cel.value.no_overload()
+    }
+}
+
+pub fn subtract(a: cel.value.Value, b: cel.value.Value) -> cel.value.Value fails { cel.value.Failed } {
+    match (a, b) {
+        (.Int(x), .Int(y)) => .Int(x.checked_sub(y) catch { _ => fail overflow() })
+        (.Uint(x), .Uint(y)) => .Uint(x.checked_sub(y) catch { _ => fail unsigned_overflow() })
+        (.Double(x), .Double(y)) => .Double(x - y)
+        (.Duration(x), .Duration(y)) => .Duration(x.checked_sub(y) catch { _ => fail overflow() })
+        (.Timestamp(t), .Duration(n)) => {
+            if n == cel.number.MIN_INT { fail overflow() }
+            .Timestamp(shift(t, -n)?)
+        }
+        (.Timestamp(x), .Timestamp(y)) => .Duration(x.since(y) ?? fail overflow())
+        _ => fail cel.value.no_overload()
+    }
+}
+
+pub fn multiply(a: cel.value.Value, b: cel.value.Value) -> cel.value.Value fails { cel.value.Failed } {
+    match (a, b) {
+        (.Int(x), .Int(y)) => .Int(x.checked_mul(y) catch { _ => fail overflow() })
+        (.Uint(x), .Uint(y)) => .Uint(x.checked_mul(y) catch { _ => fail unsigned_overflow() })
+        (.Double(x), .Double(y)) => .Double(x * y)
+        _ => fail cel.value.no_overload()
+    }
+}
+
+pub fn divide(a: cel.value.Value, b: cel.value.Value) -> cel.value.Value fails { cel.value.Failed } {
+    match (a, b) {
+        (.Int(x), .Int(y)) => {
+            if y == 0 { fail cel.value.failed("division by zero") }
+            if x == cel.number.MIN_INT && y == -1 { fail overflow() }
+            .Int(x / y)
+        }
+        (.Uint(x), .Uint(y)) => .Uint(if y == 0 { fail cel.value.failed("division by zero") } else { x / y })
+        (.Double(x), .Double(y)) => .Double(x / y)
+        _ => fail cel.value.no_overload()
+    }
+}
+
+pub fn remainder(a: cel.value.Value, b: cel.value.Value) -> cel.value.Value fails { cel.value.Failed } {
+    match (a, b) {
+        (.Int(x), .Int(y)) => {
+            if y == 0 { fail cel.value.failed("modulus by zero") }
+            if x == cel.number.MIN_INT && y == -1 { fail overflow() }
+            .Int(x % y)
+        }
+        (.Uint(x), .Uint(y)) => .Uint(if y == 0 { fail cel.value.failed("modulus by zero") } else { x % y })
+        _ => fail cel.value.no_overload()
+    }
+}
+
+pub fn negate(v: cel.value.Value) -> cel.value.Value fails { cel.value.Failed } {
+    match v {
+        .Int(n) => if n == cel.number.MIN_INT { fail overflow() } else { .Int(-n) }
+        .Double(x) => .Double(-x)
+        .Duration(n) => if n == cel.number.MIN_INT { fail overflow() } else { .Duration(-n) }
+        _ => fail cel.value.no_overload()
+    }
+}

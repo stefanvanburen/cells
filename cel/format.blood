@@ -1,0 +1,301 @@
+namespace cel.format
+
+/// The first version of the `strings` library to format values as it does now.
+pub const REVISED: u64 = 4
+
+/// The first version to limit how precise numbers can be.
+const LIMITED: u64 = 5
+
+const MAX_PRECISION: i64 = 100
+
+/// More digits than any version is made to write, for want of memory.
+const TOO_PRECISE: i64 = 10000000
+
+/// Why a string cannot be formatted. `node` is the expression to blame, if it is
+/// known.
+pub struct Failed {
+    pub message: str
+    pub node: i64 = 0
+}
+
+/// What to put a string together from, or the clause that cannot be read.
+pub struct Reader {
+    source: Vec<u8>
+    at: u64 = 0
+    version: u64
+}
+
+pub fn Reader.new(source: str, version: u64) -> Reader { Reader { source: std.bytes.of_str(source), version } }
+
+/// Reads up to the next clause: `.None` at the end of the string, when `before`
+/// holds the rest of it.
+pub fn Reader.text(mut r: Reader, mut before: std.bytes.Bytes) -> bool {
+    while r.at < r.source.len() {
+        let b = r.source[r.at]
+        r.at += 1
+        if b != '%' {
+            before.push_byte(b)
+            continue
+        }
+        if r.at < r.source.len() && r.source[r.at] == '%' {
+            before.push_str("%")
+            r.at += 1
+            continue
+        }
+        return true
+    }
+    false
+}
+
+pub fn Reader.at_end(r: Reader) -> bool { r.at >= r.source.len() }
+
+priv fn unreadable(why: str) -> Failed { Failed { message: "could not parse formatting clause: $why" } }
+
+/// Reads the clause after a `%`.
+pub fn Reader.clause(mut r: Reader) -> (u8, Option<i64>) fails { Failed } {
+    let precision: Option<i64> = .None
+    if r.source[r.at] == '.' {
+        let start = r.at + 1
+        r.at = start
+        while r.at < r.source.len() && r.source[r.at] >= '0' && r.source[r.at] <= '9' { r.at += 1 }
+        if r.at == r.source.len() { fail unreadable("error while parsing precision: could not find end of precision specifier") }
+        let digits = std.text.from_utf8_lossy(r.source[start..r.at])
+        let n = cel.number.parse_int(digits) ?? {
+            let why = if digits.is_empty() { "invalid syntax" } else { "value out of range" }
+            fail unreadable("error while parsing precision: error while converting precision to integer: strconv.Atoi: parsing \"$digits\": $why")
+        }
+        if r.version >= LIMITED && n > MAX_PRECISION {
+            fail unreadable("error while parsing precision: precision $n exceeds maximum allowed precision $MAX_PRECISION")
+        }
+        precision = .Some(n)
+    }
+    let letter = r.source[r.at]
+    r.at += 1
+    match letter {
+        's' | 'd' | 'f' | 'e' | 'b' | 'x' | 'X' | 'o' => (letter, precision)
+        _ => fail unreadable("unrecognized formatting clause \"${std.text.from_scalar(letter.to_u32())}\"")
+    }
+}
+
+/// What to say of a value of a type a clause cannot format.
+pub fn misfit(letter: u8, type_name: str, version: u64) -> str {
+    let revised = version >= REVISED
+    let rule = match letter {
+        's' => "string clause can only be used on strings, bools, bytes, ints, doubles, maps, lists, types, durations, and timestamps"
+        'd' => if revised { "decimal clause can only be used on ints, uints, and doubles" } else { "decimal clause can only be used on integers" }
+        'f' => if revised { "fixed-point clause can only be used on ints, uints, and doubles" } else { "fixed-point clause can only be used on doubles" }
+        'e' => if revised { "scientific clause can only be used on ints, uints, and doubles" } else { "scientific clause can only be used on doubles" }
+        'b' => if revised { "only ints, uints, and bools can be formatted as binary" } else { "only integers and bools can be formatted as binary" }
+        'o' => if revised { "octal clause can only be used on ints and uints" } else { "octal clause can only be used on integers" }
+        _ => if revised { "only ints, uints, bytes, and strings can be formatted as hex" } else { "only integers, byte buffers, and strings can be formatted as hex" }
+    }
+    "$rule, was given $type_name"
+}
+
+/// Writes a number in base 2, 8 or 16.
+priv fn in_base(n: u64, base: u64, negative: bool) -> str {
+    let digits: Vec<u8> = []
+    let left = n
+    while left > 0 || digits.is_empty() {
+        digits.push(std.enc.hex_digit_lower(left % base))
+        left = left / base
+    }
+    if negative { digits.push('-') }
+    digits.reverse()
+    std.text.from_utf8_lossy(digits)
+}
+
+priv fn special(x: f64) -> Option<str> {
+    if x.is_nan() { return .Some("NaN") }
+    if x.is_infinite() { return .Some(if x > 0.0 { "Infinity" } else { "-Infinity" }) }
+    .None
+}
+
+/// Writes a number the way American English does, as older versions do.
+priv fn localize(x: f64, letter: u8, precision: i64) -> str {
+    if x.is_nan() { return "NaN" }
+    if x.is_infinite() { return if x > 0.0 { "∞" } else { "-∞" } }
+    let sign = if x.to_bits() >> 63 == 1 { "-" } else { "" }
+    if letter == 'e' {
+        let plain = cel.digits.scientific(x.abs(), 6)
+        let e = plain.find("e") ?? return plain
+        let exponent = if plain.byte(e + 1) == '-' { "⁻" } else { "" }
+        for i in e + 2..plain.len() {
+            let digits: [str; 10] = ["⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"]
+            exponent = "$exponent${digits[(plain.byte(i) - '0').to_u64()]}"
+        }
+        let out = "$sign${plain[0..e]}\u{202f}×\u{202f}10$exponent"
+        let width = out.char_count().to_i64()
+        return if width < precision { "${" ".repeat((precision - width).to_u64())}$out" } else { out }
+    }
+    let plain = cel.digits.fixed(x.abs(), precision.to_u64())
+    let point = plain.find(".") ?? plain.len()
+    let out = sign
+    for i in 0..point {
+        if i > 0 && (point - i) % 3 == 0 { out = "$out," }
+        out = "$out${plain[i..i + 1]}"
+    }
+    "$out${plain[point..plain.len()]}"
+}
+
+priv fn to_text(h: cel.value.Heap, v: cel.value.Value) -> str { cel.convert.to_text(h, v) ?? "" }
+
+/// Writes the elements of a list or map as older versions do.
+priv fn quoted(h: cel.value.Heap, v: cel.value.Value) -> str fails { Failed } {
+    match v {
+        .Text(s) => cel.quote.quote(s)
+        .Bytes(b) => "b${cel.quote.quote(std.text.from_utf8(b) catch { _ => fail bad_utf8() })}"
+        .Timestamp(_) => "timestamp(${cel.quote.quote(to_text(h, v))})"
+        .Duration(_) => "duration(${cel.quote.quote(to_text(h, v))})"
+        .Double(x) => if special(x) is .Some(s) { "\"${if x.is_nan() { s } else if x > 0.0 { "+Inf" } else { "-Inf" }}\"" } else { cel.digits.fixed(x, 6) }
+        .List(_) | .Map(_) => older(h, v)?
+        .Null | .Bool(_) | .Int(_) | .Uint(_) | .Type(_) => to_text(h, v)
+        _ => fail Failed { message: "no formatting function for ${h.type_name(v)}" }
+    }
+}
+
+priv fn bad_utf8() -> Failed { Failed { message: "could not convert argument \"invalid UTF-8 in bytes, cannot convert to string\" to string" } }
+
+priv fn older(h: cel.value.Heap, v: cel.value.Value) -> str fails { Failed } {
+    match v {
+        .List(i) => {
+            let out = "["
+            for j in 0..h.lists[i].len() {
+                if j > 0 { out = "$out, " }
+                out = "$out${quoted(h, h.lists[i][j])?}"
+            }
+            "$out]"
+        }
+        .Map(i) => {
+            let entries: Vec<(str, str)> = []
+            for j in 0..h.maps[i].keys.len() {
+                let key = h.maps[i].keys[j].clone()
+                if key is .Double { fail Failed { message: "no formatting function for map key of type double" } }
+                entries.push((quoted(h, key)?, quoted(h, h.maps[i].values[j])?))
+            }
+            braces(entries, ":")
+        }
+        .Bytes(b) => std.text.from_utf8(b) catch { _ => fail bad_utf8() }
+        _ => to_text(h, v)
+    }
+}
+
+priv fn braces(move entries: Vec<(str, str)>, separator: str) -> str {
+    entries.sort_by_key({ e => e.0.clone() })
+    let out = "{"
+    for i in 0..entries.len() {
+        if i > 0 { out = "$out, " }
+        out = "$out${entries[i].0}$separator${entries[i].1}"
+    }
+    "$out}"
+}
+
+/// Adds a value as `%s` writes it now.
+priv fn newer(h: cel.value.Heap, v: cel.value.Value, mut out: std.bytes.Bytes) fails { Failed } {
+    match v {
+        .Double(x) => out.push_str(special(x) ?? cel.number.format_plain(x))
+        .Bytes(b) => { for x in b { out.push_byte(x) } }
+        .Timestamp(t) => out.push_str(cel.instant.Instant { second: t.second, nanos: t.nanos }.format())
+        .List(i) => {
+            out.push_str("[")
+            for j in 0..h.lists[i].len() {
+                if j > 0 { out.push_str(", ") }
+                newer(h, h.lists[i][j], mut out)?
+            }
+            out.push_str("]")
+        }
+        .Map(i) => {
+            let entries: Vec<(str, str)> = []
+            for j in 0..h.maps[i].keys.len() {
+                let key = std.bytes.Bytes.new()
+                newer(h, h.maps[i].keys[j], mut key)?
+                let value = std.bytes.Bytes.new()
+                newer(h, h.maps[i].values[j], mut value)?
+                entries.push((std.text.from_utf8_lossy(key.view_of()), std.text.from_utf8_lossy(value.view_of())))
+            }
+            out.push_str(braces(entries, ": "))
+        }
+        .Null | .Bool(_) | .Int(_) | .Uint(_) | .Text(_) | .Duration(_) | .Type(_) => out.push_str(to_text(h, v))
+        _ => fail Failed { message: misfit('s', h.type_name(v), REVISED) }
+    }
+}
+
+priv fn hex(b: Vec<u8>, upper: bool) -> str {
+    let out = std.text.to_hex(b)
+    if upper { std.text.ascii_upper_str(out) } else { out }
+}
+
+priv fn write(h: cel.value.Heap, v: cel.value.Value, letter: u8, precision: Option<i64>, version: u64, mut out: std.bytes.Bytes) fails { Failed } {
+    let revised = version >= REVISED
+    let bad = Failed { message: misfit(letter, h.type_name(v), version) }
+    let base: u64 = if letter == 'b' { 2 } else if letter == 'o' { 8 } else { 16 }
+    if letter == 's' {
+        if revised {
+            newer(h, v, mut out)?
+        } else {
+            match v {
+                .Address(_) | .Block(_) | .Message(_) | .Optional(_) | .Token(_) | .Unknown | .Error(_) => fail bad
+                _ => out.push_str(older(h, v)?)
+            }
+        }
+        return
+    }
+    if letter == 'f' || letter == 'e' {
+        let x = match v {
+            .Double(x) => x
+            .Int(n) => if revised { n.to_f64() } else { fail bad }
+            .Uint(n) => if revised { n.to_f64() } else { fail bad }
+            .Text(s) => {
+                if revised { fail bad }
+                match s {
+                    "NaN" => 0.0f64 / 0.0
+                    "Infinity" => 1.0f64 / 0.0
+                    "-Infinity" => -1.0f64 / 0.0
+                    _ => fail bad
+                }
+            }
+            _ => fail bad
+        }
+        let digits = precision ?? 6
+        out.push_str(if !revised { localize(x, letter, digits) } else if special(x) is .Some(s) { s } else if letter == 'f' {
+            cel.digits.fixed(x, digits.to_u64())
+        } else {
+            cel.digits.scientific(x, digits.to_u64())
+        })
+        return
+    }
+    let text = match (letter, v) {
+        ('d', .Int(n)) => "$n"
+        ('d', .Uint(n)) => "$n"
+        ('d', .Double(x)) => if revised { special(x) ?? cel.number.format_plain(x) } else { fail bad }
+        ('d', _) => fail bad
+        (_, .Int(n)) => in_base(n.unsigned_abs(), base, n < 0)
+        (_, .Uint(n)) => in_base(n, base, false)
+        ('b', .Bool(b)) => if b { "1" } else { "0" }
+        ('x', .Text(s)) => hex(std.bytes.of_str(s), false)
+        ('X', .Text(s)) => hex(std.bytes.of_str(s), true)
+        ('x', .Bytes(b)) => hex(b, false)
+        ('X', .Bytes(b)) => hex(b, true)
+        _ => fail bad
+    }
+    out.push_str(if letter == 'X' { std.text.ascii_upper_str(text) } else { text })
+}
+
+/// Formats a list of values the way `string.format` does.
+pub fn format(h: cel.value.Heap, source: str, args: cel.value.Value, version: u64) -> str fails { cel.value.Failed, cel.value.Halt } {
+    let r = Reader.new(source, version)
+    let out = std.bytes.Bytes.new()
+    let given: Vec<cel.value.Value> = if args is .List(i) { h.lists[i].clone() } else { [] }
+    let next: u64 = 0
+    while r.text(mut out) {
+        if next >= given.len() { fail cel.value.failed("index $next out of range") }
+        if r.at_end() { fail cel.value.failed("unexpected end of string") }
+        let (letter, precision) = r.clause() catch { Failed { message, .. } => fail cel.value.failed(message) }
+        if (precision ?? 0) > TOO_PRECISE { fail cel.value.Halt {} }
+        write(h, given[next], letter, precision, version, mut out) catch {
+            Failed { message, .. } => fail cel.value.failed("error during formatting: $message")
+        }
+        next += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

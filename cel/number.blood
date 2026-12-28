@@ -1,0 +1,309 @@
+namespace cel.number
+
+pub const MAX_INT: i64 = 9223372036854775807
+pub const MIN_INT: i64 = -9223372036854775808
+const TWO_TO_63: f64 = 9223372036854775808.0
+const TWO_TO_64: f64 = 18446744073709551616.0
+
+/// The shortest decimal that reads back as a number: its digits, and how many
+/// of them come before the point.
+struct Decimal {
+    negative: bool
+    digits: str
+    point: i64
+}
+
+/// Splits a finite number.
+priv fn split(x: f64) -> Decimal {
+    let text = "$x"
+    let negative = text.starts_with("-")
+    if negative { text = text[1..text.len()].clone() }
+    let exponent = 0i64
+    if (try text.find("e")).ok() is .Some(e) {
+        exponent = std.num.parse_i64(text[e + 1..text.len()]) ?? 0
+        text = text[0..e].clone()
+    }
+    let dot = text.find(".") ?? text.len()
+    let whole = text[0..dot].clone()
+    let rest = if dot < text.len() { text[dot + 1..text.len()].clone() } else { "" }
+    let digits = "$whole$rest"
+    let point = whole.len().to_i64() + exponent
+    let zeros = 0u64
+    while zeros < digits.len() && digits[zeros..zeros + 1] == "0" { zeros += 1 }
+    digits = digits[zeros..digits.len()].clone()
+    point -= zeros.to_i64()
+    while digits.ends_with("0") { digits = digits[0..digits.len() - 1].clone() }
+    if digits.is_empty() { point = 0 }
+    Decimal { negative, digits, point }
+}
+
+priv fn special(x: f64) -> Option<str> {
+    if x.is_nan() { return .Some("NaN") }
+    if x.is_infinite() { return .Some(if x > 0.0 { "+Inf" } else { "-Inf" }) }
+    .None
+}
+
+/// Writes a number in full, without an exponent.
+pub fn format_plain(x: f64) -> str {
+    if special(x) is .Some(s) { return s }
+    let d = split(x)
+    let out = if d.negative { "-" } else { "" }
+    let n = d.digits.len().to_i64()
+    if d.point <= 0 {
+        out.push("0")
+    } else {
+        let whole = std.num.min(d.point, n).to_u64()
+        out.push(d.digits[0..whole])
+        for _ in n..std.num.max(d.point, n) { out.push("0") }
+    }
+    if d.point < n {
+        out.push(".")
+        for _ in 0..std.num.max(-d.point, 0) { out.push("0") }
+        out.push(d.digits[std.num.max(d.point, 0).to_u64()..n.to_u64()])
+    }
+    out
+}
+
+/// Writes a number in full unless it is very large or small.
+pub fn format_short(x: f64) -> str {
+    if special(x) is .Some(s) { return s }
+    let d = split(x)
+    let exponent = d.point - 1
+    if d.digits.is_empty() || exponent >= -4 && exponent < 6 { return format_plain(x) }
+    let out = if d.negative { "-" } else { "" }
+    out.push(d.digits[0..1])
+    if d.digits.len() > 1 {
+        out.push(".")
+        out.push(d.digits[1..d.digits.len()])
+    }
+    let size = exponent.abs()
+    out.push(if exponent < 0 { "e-" } else { "e+" })
+    if size < 10 { out.push("0") }
+    out.push("$size")
+    out
+}
+
+/// Reads a decimal integer with an optional sign.
+pub fn parse_int(text: str) -> Option<i64> {
+    let bytes = std.bytes.of_str(text)
+    let negative = !bytes.is_empty() && bytes[0] == '-'
+    let start = if negative || !bytes.is_empty() && bytes[0] == '+' { 1u64 } else { 0u64 }
+    let size = parse_digits(bytes[start..bytes.len()])?
+    if negative {
+        if size > 9223372036854775808 { return .None }
+        return .Some(if size == 9223372036854775808 { MIN_INT } else { -size.to_i64() })
+    }
+    if size > 9223372036854775807 { .None } else { .Some(size.to_i64()) }
+}
+
+pub fn parse_uint(text: str) -> Option<u64> { parse_digits(std.bytes.of_str(text)) }
+
+priv fn parse_digits(bytes: [u8]) -> Option<u64> {
+    if bytes.len() == 0 { return .None }
+    let n = 0u64
+    for x in bytes {
+        if x < '0' || x > '9' { return .None }
+        let d = (x - '0').to_u64()
+        if n > (18446744073709551615 - d) / 10 { return .None }
+        n = n * 10 + d
+    }
+    .Some(n)
+}
+
+/// Whether the underscores in a number each separate two digits, or follow the
+/// prefix `0x`.
+priv fn separates_digits(bytes: [u8], hex: bool) -> bool {
+    let last = if hex { '0' } else { 0u8 }
+    for i in (if hex { 2u64 } else { 0u64 })..bytes.len() {
+        let x = bytes[i]
+        let digit = x >= '0' && x <= '9' || hex && (x | 32) >= 'a' && (x | 32) <= 'f'
+        if x == '_' && last != '0' { return false }
+        if last == '_' && !digit { return false }
+        last = if digit { '0' } else { x }
+    }
+    last != '_'
+}
+
+/// Reads a floating-point number as Go's `strconv.ParseFloat` does, which
+/// refuses one too large to represent.
+pub fn parse_float(text: str) -> Option<f64> {
+    let bytes = std.bytes.of_str(text)
+    let negative = !bytes.is_empty() && bytes[0] == '-'
+    let signed = negative || !bytes.is_empty() && bytes[0] == '+'
+    let start = if signed { 1u64 } else { 0u64 }
+    let lower = text[start..text.len()].lower()
+    if lower == "inf" || lower == "infinity" {
+        return .Some(if negative { std.f64.NEG_INFINITY } else { std.f64.INFINITY })
+    }
+    if lower == "nan" { return if signed { .None } else { .Some(std.f64.NAN) } }
+    let hex = lower.starts_with("0x")
+    let digits = std.bytes.of_str(lower)
+    if !separates_digits(digits, hex) { return .None }
+    digits.retain({ x => x != '_' })
+    let size = if hex { parse_hex(digits)? } else { parse_decimal(digits)? }
+    if size.is_infinite() { return .None }
+    .Some(if negative { -size } else { size })
+}
+
+priv fn parse_decimal(bytes: [u8]) -> Option<f64> {
+    let at = 0u64
+    let digits = 0u64
+    let dot = false
+    while at < bytes.len() {
+        let x = bytes[at]
+        if x == '.' {
+            if dot { return .None }
+            dot = true
+        } else if x >= '0' && x <= '9' { digits += 1 } else { break }
+        at += 1
+    }
+    if digits == 0 { return .None }
+    let out = std.text.from_utf8_lossy(bytes[0..at])
+    if out.starts_with(".") { out = "0$out" }
+    if out.ends_with(".") { out.push("0") }
+    if at < bytes.len() {
+        if bytes[at] != 'e' { return .None }
+        out.push("e${parse_exponent(bytes[at + 1..bytes.len()])?}")
+    }
+    (try std.num.parse_f64(out)).ok()
+}
+
+/// Reads an exponent, limiting it to what tells a number from zero or infinity.
+priv fn parse_exponent(bytes: [u8]) -> Option<i64> {
+    let signed = bytes.len() > 0 && (bytes[0] == '-' || bytes[0] == '+')
+    let start = if signed { 1u64 } else { 0u64 }
+    if start == bytes.len() { return .None }
+    let n = 0i64
+    for x in bytes[start..bytes.len()] {
+        if x < '0' || x > '9' { return .None }
+        if n < 10000 { n = n * 10 + (x - '0').to_i64() }
+    }
+    .Some(if bytes[0] == '-' { -n } else { n })
+}
+
+/// Reads a number such as `0x1.8p3`, rounding half to even.
+priv fn parse_hex(bytes: [u8]) -> Option<f64> {
+    let at = 2u64
+    let digits = 0u64
+    let dot = false
+    let mantissa = 0u64
+    let exponent = 0i64
+    let inexact = false
+    while at < bytes.len() {
+        let x = bytes[at]
+        if x == '.' {
+            if dot { return .None }
+            dot = true
+            at += 1
+            continue
+        }
+        let d = if x >= '0' && x <= '9' { x - '0' } else if x >= 'a' && x <= 'f' { x - 'a' + 10 } else { break }
+        digits += 1
+        if mantissa < 1152921504606846976 {
+            mantissa = mantissa * 16 + d.to_u64()
+            if dot { exponent -= 4 }
+        } else {
+            inexact = inexact || d != 0
+            if !dot { exponent += 4 }
+        }
+        at += 1
+    }
+    if digits == 0 || at == bytes.len() || bytes[at] != 'p' { return .None }
+    exponent += parse_exponent(bytes[at + 1..bytes.len()])?
+    if mantissa == 0 { return .Some(0.0) }
+    // Scale the mantissa to 55 bits or fewer, so that the last two and
+    // `inexact` decide the rounding.
+    while mantissa >= 36028797018963968 {
+        inexact = inexact || mantissa % 2 == 1
+        mantissa /= 2
+        exponent += 1
+    }
+    while mantissa < 18014398509481984 {
+        mantissa *= 2
+        exponent -= 1
+    }
+    exponent += 2
+    while exponent < -1074 && mantissa > 0 {
+        inexact = inexact || mantissa % 2 == 1
+        mantissa /= 2
+        exponent += 1
+    }
+    let rest = mantissa % 4
+    mantissa /= 4
+    if rest == 3 || rest == 2 && (inexact || mantissa % 2 == 1) { mantissa += 1 }
+    if exponent > 1100 { return .Some(std.f64.INFINITY) }
+    let out = mantissa.to_f64()
+    while exponent > 0 {
+        out *= 2.0
+        exponent -= 1
+    }
+    while exponent < 0 {
+        out /= 2.0
+        exponent += 1
+    }
+    .Some(out)
+}
+
+/// The integer a number is, if it is one.
+pub fn to_int_exactly(x: f64) -> Option<i64> {
+    let n = to_int(x)?
+    if n.to_f64() == x { .Some(n) } else { .None }
+}
+
+/// Drops the fraction of a number, unless what is left does not fit.
+pub fn to_int(x: f64) -> Option<i64> {
+    if x > -TWO_TO_63 && x < TWO_TO_63 { .Some(x.to_i64()) } else { .None }
+}
+
+pub fn to_uint_exactly(x: f64) -> Option<u64> {
+    let n = to_uint(x)?
+    if n.to_f64() == x { .Some(n) } else { .None }
+}
+
+pub fn to_uint(x: f64) -> Option<u64> {
+    if x >= 0.0 && x < TWO_TO_64 { .Some(x.to_u64()) } else { .None }
+}
+
+priv fn order(a: f64, b: f64) -> i64 { if a < b { -1i64 } else if a > b { 1i64 } else { 0i64 } }
+
+/// Compares a number that is not NaN with an integer: negative if it is less.
+pub fn compare_int(a: f64, b: i64) -> i64 {
+    if a < -TWO_TO_63 { return -1 }
+    if a > TWO_TO_63 { return 1 }
+    order(a, b.to_f64())
+}
+
+pub fn compare_uint(a: f64, b: u64) -> i64 {
+    if a < 0.0 { return -1 }
+    if a > TWO_TO_64 { return 1 }
+    order(a, b.to_f64())
+}
+
+pub fn compare(a: f64, b: f64) -> i64 { order(a, b) }
+
+test "floating-point numbers" {
+    let cases: [(f64, str, str); 9] = [
+        (0.0, "0", "0"), (-1.5, "-1.5", "-1.5"), (1e21, "1000000000000000000000", "1e+21")
+        (123456789.0, "123456789", "1.23456789e+08"), (1e-7, "0.0000001", "1e-07"), (0.0001, "0.0001", "0.0001")
+        (100.0, "100", "100"), (2.5e10, "25000000000", "2.5e+10"), (std.f64.INFINITY, "+Inf", "+Inf")
+    ]
+    for (x, plain, short) in cases {
+        assert format_plain(x) == plain
+        assert format_short(x) == short
+    }
+    let read: [(str, Option<f64>); 14] = [
+        ("1_000", .Some(1000.0)), ("0x_1p4", .Some(16.0)), (".5", .Some(0.5)), ("5.", .Some(5.0)), ("+.5e-3", .Some(0.0005))
+        ("0X1.8P+1", .Some(3.0)), ("-Infinity", .Some(std.f64.NEG_INFINITY)), ("0x1p-1074", .Some(5e-324)), ("1e-400", .Some(0.0))
+        ("1e999", .None), ("1e", .None), ("+nan", .None), ("1__0", .None), ("0x1", .None)
+    ]
+    for (text, want) in read { assert parse_float(text) == want }
+}
+
+/// Writes a number in hexadecimal.
+pub fn format_hex(n: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let width = 1u32
+    while width < 16 && n >> (width * 4) != 0 { width += 1 }
+    out.push_hex(n, width.to_u64(), .Lower)
+    std.text.from_utf8_lossy(out)
+}

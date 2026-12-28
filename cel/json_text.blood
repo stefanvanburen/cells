@@ -1,0 +1,241 @@
+namespace cel.json_text
+
+/// Why text is not a JSON object.
+pub struct Malformed { pub message: str }
+
+/// How deep arrays and objects can nest.
+const MAX_DEPTH: u64 = 10000
+
+priv struct Reader {
+    source: Vec<u8>
+    at: u64 = 0
+    /// The keys and indexes that lead to the value being read.
+    path: Vec<str> = []
+    /// The first number too large for a double.
+    overflow: str = ""
+}
+
+priv fn ended() -> Malformed { Malformed { message: "unexpected end of JSON input" } }
+
+/// The character at `at`, or the byte if there is none.
+priv fn quoted_char(source: Vec<u8>, at: u64) -> str {
+    let width: u64 = match source[at] { b if b < 128 => 1, b if b >= 240 => 4, b if b >= 224 => 3, _ => 2 }
+    let c = std.text.from_utf8_slice(source[at..std.num.min(at + width, source.len())]) catch {
+        _ => return "'\\x${std.text.to_hex([source[at]])}'"
+    }
+    cel.quote.quote_char(std.text.decode_char(c, 0).c)
+}
+
+priv fn Reader.unexpected(r: Reader, where: str) -> Malformed {
+    if r.at >= r.source.len() { return ended() }
+    Malformed { message: "invalid character ${quoted_char(r.source, r.at)} $where" }
+}
+
+priv fn Reader.peek(r: Reader) -> u8 { if r.at < r.source.len() { r.source[r.at] } else { 0 } }
+
+priv fn Reader.skip_space(mut r: Reader) {
+    while r.at < r.source.len() && (r.source[r.at] == ' ' || r.source[r.at] == '\n' || r.source[r.at] == '\r' || r.source[r.at] == '\t') { r.at += 1 }
+}
+
+priv fn Reader.word(mut r: Reader, word: str) fails { Malformed } {
+    for i in 0..word.len() {
+        if r.at == r.source.len() || r.source[r.at] != word.byte(i) {
+            fail r.unexpected("in literal $word (expecting '${word[i..i + 1]}')")
+        }
+        r.at += 1
+    }
+}
+
+priv fn Reader.digits(mut r: Reader) fails { Malformed } {
+    if r.peek() < '0' || r.peek() > '9' { fail r.unexpected("in numeric literal") }
+    while r.peek() >= '0' && r.peek() <= '9' { r.at += 1 }
+}
+
+priv fn Reader.number(mut r: Reader) -> f64 fails { Malformed } {
+    let start = r.at
+    if r.peek() == '-' { r.at += 1 }
+    if r.peek() == '0' { r.at += 1 } else { r.digits()? }
+    if r.peek() == '.' {
+        r.at += 1
+        r.digits()?
+    }
+    if r.peek() == 'e' || r.peek() == 'E' {
+        r.at += 1
+        if r.peek() == '+' || r.peek() == '-' { r.at += 1 }
+        r.digits()?
+    }
+    let text = std.text.from_utf8_lossy(r.source[start..r.at])
+    let x = cel.number.parse_float(text) ?? 0.0
+    if x == 0.0 && cel.number.parse_float(text) is .None && r.overflow.is_empty() {
+        let last = if r.path.is_empty() { "" } else { r.path[r.path.len() - 1].clone() }
+        let numeric = !last.is_empty()
+        let path = ""
+        for key in r.path { path = "$path.${key.replace("~", "~0").replace("/", "~1")}" }
+        for b in std.bytes.of_str(last) {
+            if b < '0' || b > '9' { numeric = false }
+        }
+        let into = if r.path.is_empty() { "Go value" } else if numeric { path } else { "Go struct field $path" }
+        r.overflow = "json: cannot unmarshal number $text into $into of type float64"
+    }
+    x
+}
+
+/// Reads four hexadecimal digits.
+priv fn Reader.hex(r: Reader, at: u64) -> Option<u32> {
+    if at + 4 > r.source.len() { return .None }
+    let n: u32 = 0
+    for i in at..at + 4 { n = n * 16 + (std.enc.hex_nibble(r.source[i]) ?? return .None).to_u32() }
+    .Some(n)
+}
+
+priv fn Reader.bad_escape(r: Reader, end: u64) -> Malformed {
+    let text = std.text.from_utf8_lossy(r.source[r.at..std.num.min(end, r.source.len())])
+    let quoted = cel.quote.quote(text)
+    let plain = quoted == "\"${text.replace("\\", "\\\\")}\"" && !text.contains("`") && !text.contains(" ") && !text.contains("\u{fffd}")
+    Malformed { message: "invalid escape sequence ${if plain { "`$text`" } else { quoted }} in string" }
+}
+
+/// Reads a string. Bytes that are not text and halves of surrogate pairs turn
+/// into U+FFFD.
+priv fn Reader.string(mut r: Reader) -> str fails { Malformed } {
+    r.at += 1
+    let out = std.bytes.Bytes.new()
+    while r.at < r.source.len() {
+        let b = r.source[r.at]
+        if b == '"' {
+            r.at += 1
+            return std.text.from_utf8_lossy(out.view_of())
+        }
+        if b < 32 { fail r.unexpected("in string") }
+        if b != '\\' {
+            out.push_byte(b)
+            r.at += 1
+            continue
+        }
+        if r.at + 1 == r.source.len() { fail ended() }
+        let escaped: str = match r.source[r.at + 1] {
+            'b' => "\u{8}"
+            'f' => "\u{c}"
+            'n' => "\n"
+            'r' => "\r"
+            't' => "\t"
+            '"' => "\""
+            '\\' => "\\"
+            '/' => "/"
+            'u' => {
+                let n = r.hex(r.at + 2) ?? {
+                    for i in r.at + 2..r.source.len() {
+                        if i >= r.at + 6 || std.enc.hex_nibble(r.source[i]) is .None { fail r.bad_escape(r.at + 6) }
+                    }
+                    fail ended()
+                }
+                r.at += 4
+                if n >= 0xd800 && n < 0xdc00 && r.at + 4 < r.source.len() && r.source[r.at + 2] == '\\' && r.source[r.at + 3] == 'u' {
+                    let low = r.hex(r.at + 4) ?? 0
+                    if low >= 0xdc00 && low < 0xe000 {
+                        n = 0x10000 + ((n - 0xd800) << 10) + (low - 0xdc00)
+                        r.at += 6
+                    }
+                }
+                std.text.from_scalar(if n >= 0xd800 && n < 0xe000 { 0xfffd } else { n })
+            }
+            _ => fail r.bad_escape(r.at + 2)
+        }
+        out.push_str(escaped)
+        r.at += 2
+    }
+    fail ended()
+}
+
+priv fn Reader.object(mut r: Reader, mut h: cel.value.Heap, depth: u64) -> cel.value.Value fails { Malformed } {
+    let entries = cel.value.Entries.new()
+    r.at += 1
+    r.skip_space()
+    if r.peek() == '}' {
+        r.at += 1
+        return h.map(entries)
+    }
+    loop {
+        r.skip_space()
+        if r.peek() != '"' { fail r.unexpected("looking for beginning of object key string") }
+        let key = r.string()?
+        r.skip_space()
+        if r.peek() != ':' { fail r.unexpected("after object key") }
+        r.at += 1
+        r.path.push(key.clone())
+        let v = r.value(mut h, depth)?
+        r.path.truncate(r.path.len() - 1)
+        entries.set(.Text(key), v) catch { _ => {} }
+        r.skip_space()
+        let next = r.peek()
+        if next != ',' && next != '}' { fail r.unexpected("after object key:value pair") }
+        r.at += 1
+        if next == '}' { return h.map(entries) }
+    }
+}
+
+priv fn Reader.array(mut r: Reader, mut h: cel.value.Heap, depth: u64) -> cel.value.Value fails { Malformed } {
+    let out: Vec<cel.value.Value> = []
+    r.at += 1
+    r.skip_space()
+    if r.peek() == ']' {
+        r.at += 1
+        return h.list(out)
+    }
+    loop {
+        r.path.push("${out.len()}")
+        out.push(r.value(mut h, depth)?)
+        r.path.truncate(r.path.len() - 1)
+        r.skip_space()
+        let next = r.peek()
+        if next != ',' && next != ']' { fail r.unexpected("after array element") }
+        r.at += 1
+        if next == ']' { return h.list(out) }
+    }
+}
+
+priv fn Reader.value(mut r: Reader, mut h: cel.value.Heap, depth: u64) -> cel.value.Value fails { Malformed } {
+    r.skip_space()
+    let b = r.peek()
+    if (b == '{' || b == '[') && depth == MAX_DEPTH { fail Malformed { message: "exceeded max depth" } }
+    match b {
+        '{' => r.object(mut h, depth + 1)?
+        '[' => r.array(mut h, depth + 1)?
+        '"' => .Text(r.string()?)
+        't' => {
+            r.word("true")?
+            .Bool(true)
+        }
+        'f' => {
+            r.word("false")?
+            .Bool(false)
+        }
+        'n' => {
+            r.word("null")?
+            .Null
+        }
+        _ => {
+            if b != '-' && (b < '0' || b > '9') { fail r.unexpected("looking for beginning of value") }
+            .Double(r.number()?)
+        }
+    }
+}
+
+/// Reads a JSON object, or `null`, with the failures Go reports.
+pub fn object(mut h: cel.value.Heap, source: Vec<u8>) -> cel.value.Value fails { Malformed } {
+    let r = Reader { source: source.clone() }
+    let v = r.value(mut h, 0)?
+    r.skip_space()
+    if r.at < r.source.len() { fail r.unexpected("after top-level value") }
+    let kind = match v {
+        .Map(_) | .Null => {
+            if !r.overflow.is_empty() { fail Malformed { message: r.overflow } }
+            return v
+        }
+        .Bool(_) => "bool"
+        .Text(_) => "string"
+        .List(_) => "array"
+        _ => "number"
+    }
+    fail Malformed { message: "json: cannot unmarshal $kind into Go value of type map[string]interface {}" }
+}

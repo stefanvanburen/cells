@@ -1,0 +1,553 @@
+namespace cel.config
+
+// Reads YAML into what the fields of a configuration hold, the way the Go
+// library reads it into the types cel-go declares: the errors name those types,
+// and what is lenient there is lenient here.
+
+/// The types of cel-go's configuration.
+@derive(Copy, Eq)
+enum Kind {
+    Text
+    Bool
+    Int
+    /// Whatever the document has.
+    Any
+    /// A mapping from strings to whatever the document has.
+    TextMap
+    /// A mapping from anything to anything.
+    AnyMap
+    Config
+    Import
+    Subset
+    Extension
+    Context
+    Variable
+    Function
+    Overload
+    Type
+    Validator
+    Feature
+    Limit
+}
+
+@derive(Copy, Eq)
+struct Shape {
+    kind: Kind
+    is_list: bool = false
+    /// Whether this is what cel-go reads a type that has shorthands into.
+    is_inner: bool = false
+}
+
+fn one(kind: Kind) -> Shape { Shape { kind } }
+
+fn many(kind: Kind) -> Shape { Shape { kind, is_list: true } }
+
+/// What was read. Something of a [Kind] that has fields is a `Table` whose keys
+/// are the names of those that were set.
+enum Data {
+    Nil
+    Text(str)
+    Bool(bool)
+    Int(i64)
+    Uint(u64)
+    Float(f64)
+    List(Vec<Data>)
+    Table(Table)
+    Type(TypeName)
+}
+
+struct Table {
+    keys: Vec<Data> = []
+    values: Vec<Data> = []
+}
+
+fn Table.set(mut t: Table, move key: Data, move value: Data) {
+    let id = key.identity()
+    for i in 0..t.keys.len() {
+        if t.keys[i].identity() == id {
+            t.values[i] = value
+            return
+        }
+    }
+    t.keys.push(key)
+    t.values.push(value)
+}
+
+fn Table.get(t: Table, name: str) -> Data {
+    for i in 0..t.keys.len() {
+        if t.keys[i] is .Text(k) && k == name { return t.values[i].clone() }
+    }
+    .Nil
+}
+
+fn Table.text(t: Table, name: str) -> str { if t.get(name) is .Text(s) { s } else { "" } }
+
+fn Table.flag(t: Table, name: str) -> bool { if t.get(name) is .Bool(b) { b } else { false } }
+
+fn Table.list(t: Table, name: str) -> Vec<Data> { if t.get(name) is .List(xs) { xs } else { [] } }
+
+/// Tells values apart, including those of different types that look the same.
+fn Data.identity(d: Data) -> str {
+    match d {
+        .Text(s) => "s$s"
+        .Bool(b) => "b$b"
+        .Int(n) => "i$n"
+        .Uint(n) => "u$n"
+        .Float(f) => "f${f.to_bits()}"
+        _ => "?"
+    }
+}
+
+/// The place of a type among those of the keys of a mapping Go writes.
+fn rank(d: Data) -> u64 {
+    match d {
+        .Nil => 0
+        .Text(_) => 1
+        .Uint(_) => 2
+        .Int(_) => 3
+        .Float(_) => 4
+        .Bool(_) => 5
+        _ => 6
+    }
+}
+
+fn compare(a: Data, b: Data) -> std.Ordering {
+    match (a, b) {
+        (.Text(x), .Text(y)) => x.cmp(y)
+        (.Uint(x), .Uint(y)) => x.cmp(y)
+        (.Int(x), .Int(y)) => x.cmp(y)
+        (.Float(x), .Float(y)) => cel.number.compare(x, y).cmp(0)
+        (.Bool(x), .Bool(y)) => (if x { 1u64 } else { 0u64 }).cmp(if y { 1u64 } else { 0u64 })
+        _ => rank(a).cmp(rank(b))
+    }
+}
+
+/// Writes a value as Go's `%v` does.
+fn Data.show(d: Data) -> str {
+    match d {
+        .Nil | .Type(_) => "<nil>"
+        .Text(s) => s.clone()
+        .Bool(b) => "$b"
+        .Int(n) => "$n"
+        .Uint(n) => "$n"
+        .Float(f) => cel.number.format_short(f)
+        .List(xs) => {
+            let out = "["
+            for i in 0..xs.len() {
+                if i > 0 { out.push(" ") }
+                out.push(xs[i].show())
+            }
+            out.push("]")
+            out
+        }
+        .Table(t) => {
+            let order = Vec.filled(t.keys.len(), 0u64)
+            for i in 0..order.len() { order[i] = i }
+            order.sort_by { a, b => compare(t.keys[a], t.keys[b]) }
+            let entries: Vec<str> = []
+            for i in order { entries.push("${t.keys[i].show()}:${t.values[i].show()}") }
+            "map[${joined(entries, " ")}]"
+        }
+    }
+}
+
+fn joined(parts: Vec<str>, between: str) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(between) }
+        out.push(parts[i])
+    }
+    out
+}
+
+fn fields(kind: Kind) -> Vec<(str, Shape)> {
+    match kind {
+        .Config => [
+            ("name", one(.Text)), ("description", one(.Text)), ("container", one(.Text)), ("imports", many(.Import))
+            ("stdlib", one(.Subset)), ("extensions", many(.Extension)), ("context_variable", one(.Context))
+            ("variables", many(.Variable)), ("functions", many(.Function)), ("validators", many(.Validator))
+            ("features", many(.Feature)), ("limits", many(.Limit))
+        ]
+        .Import => [("name", one(.Text))]
+        .Subset => [
+            ("disabled", one(.Bool)), ("disable_macros", one(.Bool)), ("include_macros", many(.Text))
+            ("exclude_macros", many(.Text)), ("include_functions", many(.Function)), ("exclude_functions", many(.Function))
+        ]
+        .Extension => [("name", one(.Text)), ("version", one(.Text))]
+        .Context => [("type", one(.Text)), ("type_name", one(.Text))]
+        .Variable => [
+            ("name", one(.Text)), ("description", one(.Text)), ("type", one(.Type)), ("type_name", one(.Text))
+            ("params", many(.Type)), ("is_type_param", one(.Bool))
+        ]
+        .Function => [("name", one(.Text)), ("description", one(.Text)), ("overloads", many(.Overload))]
+        .Overload => [
+            ("id", one(.Text)), ("examples", many(.Text)), ("target", one(.Type)), ("args", many(.Type)), ("return", one(.Type))
+        ]
+        .Type => [("type_name", one(.Text)), ("params", many(.Type)), ("is_type_param", one(.Bool))]
+        .Validator => [("name", one(.Text)), ("config", one(.TextMap))]
+        .Feature => [("name", one(.Text)), ("enabled", one(.Bool))]
+        .Limit => [("name", one(.Text)), ("value", one(.Int))]
+        _ => []
+    }
+}
+
+fn has_fields(kind: Kind) -> bool {
+    match kind {
+        .Text | .Bool | .Int | .Any | .TextMap | .AnyMap => false
+        _ => true
+    }
+}
+
+/// Whether cel-go has a method of its own to read the type.
+fn has_shorthand(kind: Kind) -> bool {
+    kind == .Context || kind == .Variable || kind == .Overload || kind == .Type || kind == .Validator
+}
+
+/// The name of the type in Go.
+fn Shape.go(s: Shape) -> str {
+    let name = match s.kind {
+        .Text => "string"
+        .Bool => "bool"
+        .Int => "int"
+        .Any => "interface {}"
+        .TextMap => "map[string]interface {}"
+        .AnyMap => "map[interface {}]interface {}"
+        .Config => "Config"
+        .Import => "Import"
+        .Subset => "LibrarySubset"
+        .Extension => "Extension"
+        .Context => "ContextVariable"
+        .Variable => "Variable"
+        .Function => "Function"
+        .Overload => "Overload"
+        .Type => "TypeDesc"
+        .Validator => "Validator"
+        .Feature => "Feature"
+        .Limit => "Limit"
+    }
+    if !has_fields(s.kind) { return if s.is_list { "[]$name" } else { name } }
+    if s.is_list { "[]*env.$name" } else if s.is_inner { "env.internal$name" } else { "env.$name" }
+}
+
+struct Decoder {
+    doc: cel.yaml.Document
+    /// What does not fit its type, which does not stop the reading.
+    errors: Vec<str> = []
+    /// The keys set so far, while reading what is merged into a mapping.
+    merged: Option<Set<str>> = .None
+    steps: u64 = 0
+    alias_steps: u64 = 0
+    alias_depth: u64 = 0
+    /// The aliases being read.
+    aliases: Set<u64>
+}
+
+const TYPE_ERRORS: str = "yaml: unmarshal errors:\n  "
+
+/// Limits how much of a document may come from aliases, by its size.
+fn Decoder.step(mut d: Decoder) fails { Invalid } {
+    d.steps += 1
+    if d.alias_depth > 0 { d.alias_steps += 1 }
+    if d.alias_steps <= 100 || d.steps <= 1000 { return }
+    let allowed = if d.steps <= 400000 {
+        0.99
+    } else if d.steps >= 4000000 {
+        0.10
+    } else {
+        0.99 - 0.89 * ((d.steps - 400000).to_f64() / 3600000.0)
+    }
+    if d.alias_steps.to_f64() / d.steps.to_f64() > allowed { fail invalid("yaml: document contains excessive aliasing") }
+}
+
+fn Decoder.is_null(d: Decoder, n: u64) -> bool { d.doc.short_tag(n) == "!!null" }
+
+/// Records that a node does not fit a type.
+fn Decoder.misfit(mut d: Decoder, n: u64, shape: Shape) {
+    let node = d.doc.nodes[n]
+    let shown = ""
+    if node.tag != "!!seq" && node.tag != "!!map" {
+        let bytes = std.bytes.of_str(node.value)
+        shown = if bytes.len() > 10 { " `${std.text.from_utf8_lossy(bytes[0..7])}...`" } else { " `${node.value}`" }
+    }
+    d.errors.push("line ${node.line}: cannot unmarshal ${node.tag}$shown into ${shape.go()}")
+}
+
+/// Reads a node. Nothing is the result if what it is for keeps the value it
+/// had, and is left out of a list.
+fn Decoder.read(mut d: Decoder, n: u64, shape: Shape) -> Option<Data> fails { Invalid } {
+    d.step()?
+    if d.doc.nodes[n].target is .Some(target) {
+        d.enter(n)?
+        let out = d.read(target, shape)?
+        d.leave(n)
+        return out
+    }
+    if !shape.is_list && !shape.is_inner && has_shorthand(shape.kind) && !d.is_null(n) { return d.read_shorthand(n, shape.kind)? }
+    match d.doc.nodes[n].kind {
+        .Scalar => d.scalar(n, shape)?
+        .Mapping => {
+            let as_shape = if shape == one(.Any) { one(if d.has_text_keys(n) { .TextMap } else { .AnyMap }) } else { shape }
+            let out = Table {}
+            if d.mapping(n, as_shape, mut out)? { .Some(.Table(out)) } else { .None }
+        }
+        _ => {
+            if !shape.is_list && shape.kind != .Any {
+                d.misfit(n, shape)
+                return .None
+            }
+            let out: Vec<Data> = []
+            for c in d.doc.nodes[n].children.clone() {
+                if d.read(c, one(shape.kind))? is .Some(x) { out.push(x) }
+            }
+            .Some(.List(out))
+        }
+    }
+}
+
+fn Decoder.enter(mut d: Decoder, alias: u64) fails { Invalid } {
+    if d.aliases.contains(alias) { fail invalid("yaml: anchor '${d.doc.nodes[alias].value}' value contains itself") }
+    d.aliases.insert(alias)
+    d.alias_depth += 1
+}
+
+fn Decoder.leave(mut d: Decoder, alias: u64) {
+    d.aliases.remove(alias)
+    d.alias_depth -= 1
+}
+
+fn Decoder.has_text_keys(d: Decoder, n: u64) -> bool {
+    let children = d.doc.nodes[n].children
+    for i in 0..children.len() {
+        if i % 2 == 1 { continue }
+        let tag = d.doc.short_tag(children[i])
+        if tag != "!!str" && tag != "!!merge" { return false }
+    }
+    true
+}
+
+/// Reads a type that can be written in more ways than one.
+fn Decoder.read_shorthand(mut d: Decoder, n: u64, kind: Kind) -> Option<Data> fails { Invalid } {
+    let before = d.errors.len()
+    if kind == .Overload || kind == .Type {
+        let text = d.read(n, one(.Text)) catch { _ => .None }
+        let fits = d.errors.len() == before
+        d.errors.truncate(before)
+        if fits && text is .Some(.Text(s)) {
+            if kind == .Type { return .Some(.Type(read_type(s)?)) }
+            let out = Table {}
+            out.set(.Text("id"), .Text(s))
+            return .Some(.Table(out))
+        }
+    }
+    let why = match kind {
+        .Overload => "unsupported overload encoding: "
+        .Type => "unsupported type description encoding: "
+        _ => ""
+    }
+    let read = d.read(n, Shape { kind, is_inner: true }) catch { Invalid { message } => fail invalid("$why$message") }
+    if d.errors.len() > before {
+        if why.is_empty() { return .None }
+        fail invalid("$why$TYPE_ERRORS${joined(d.errors[before..d.errors.len()].to_vec(), "\n  ")}")
+    }
+    let t = if read is .Some(.Table(fields)) { fields.clone() } else { return .None }
+    if kind == .Type {
+        return .Some(.Type(TypeName { name: t.text("type_name"), params: types_in(t, "params"), is_param: t.flag("is_type_param") }))
+    }
+    if kind == .Validator && t.get("config") is .Table(config) {
+        for i in 0..config.values.len() {
+            if config.values[i] is .Float(f) && whole(f) is .Some(whole) { config.values[i] = .Int(whole) }
+        }
+        t.set(.Text("config"), .Table(config))
+    }
+    .Some(.Table(t))
+}
+
+/// The types in a list of them, one that is null being [TypeName.absent].
+fn types_in(t: Table, name: str) -> Vec<TypeName> {
+    let out: Vec<TypeName> = []
+    for x in t.list(name) { out.push(if x is .Type(p) { p.clone() } else { TypeName.absent() }) }
+    out
+}
+
+/// Converts a number to an integer as Go does on 64-bit ARM: one out of range
+/// becomes the nearest there is.
+fn truncated(f: f64) -> i64 {
+    if f >= 9223372036854775808.0 { return cel.number.MAX_INT }
+    if f <= -9223372036854775808.0 { return cel.number.MIN_INT }
+    if f != f { 0 } else { f.to_i64() }
+}
+
+fn whole(f: f64) -> Option<i64> {
+    let n = truncated(f)
+    if n.to_f64() == f { .Some(n) } else { .None }
+}
+
+/// The value of a scalar whatever it is for.
+fn Decoder.resolved(d: Decoder, n: u64) -> Data fails { Invalid } {
+    let node = d.doc.nodes[n]
+    if node.is_text() { return .Text(node.value.clone()) }
+    let r = cel.yaml.resolve(node.tag, node.value) catch { cel.yaml.Error { message } => fail invalid(message) }
+    match r.value {
+        .Null => .Nil
+        .Bool(b) => .Bool(b)
+        .Int(i) => .Int(i)
+        .Uint(u) => .Uint(u)
+        .Float(f) => .Float(f)
+        .Text(s) => {
+            if r.tag != "!!binary" { return .Text(s.clone()) }
+            let bytes = cel.base64.decode(s, false, true) ?? fail invalid("yaml: !!binary value contains invalid base64 data")
+            .Text(std.text.from_utf8_lossy(bytes))
+        }
+        .Timestamp | .Merge => .Text(node.value.clone())
+    }
+}
+
+fn Decoder.scalar(mut d: Decoder, n: u64, shape: Shape) -> Option<Data> fails { Invalid } {
+    let value = d.resolved(n)?
+    if value is .Nil {
+        if !shape.is_list && (shape.kind == .Text || shape.kind == .Bool || shape.kind == .Int) { return .None }
+        return .Some(.Nil)
+    }
+    if !shape.is_list {
+        match shape.kind {
+            .Any => return .Some(value)
+            .Text => {
+                if value is .Text(_) { return .Some(value) }
+                return .Some(.Text(d.doc.nodes[n].value.clone()))
+            }
+            .Int => {
+                if value is .Int(_) { return .Some(value) }
+                if value is .Float(f) && f <= 9223372036854775807.0 { return .Some(.Int(truncated(f))) }
+            }
+            .Bool => {
+                if value is .Bool(_) { return .Some(value) }
+                if value is .Text(s) {
+                    match s {
+                        "y" | "Y" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" => return .Some(.Bool(true))
+                        "n" | "N" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => return .Some(.Bool(false))
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    d.misfit(n, shape)
+    .None
+}
+
+fn is_merge(node: cel.yaml.Node) -> bool { node.kind == .Scalar && node.value == "<<" && node.tag == "!!merge" }
+
+/// Reads the entries of a mapping into a table that may have some already.
+/// Returns whether it could.
+fn Decoder.mapping(mut d: Decoder, n: u64, shape: Shape, mut into: Table) -> bool fails { Invalid } {
+    let duplicates = cel.yaml.duplicate_keys(d.doc, n)
+    if !duplicates.is_empty() {
+        d.errors.append_move(move duplicates)
+        return false
+    }
+    let is_map = shape.kind == .TextMap || shape.kind == .AnyMap
+    if shape.is_list || !is_map && !has_fields(shape.kind) {
+        d.misfit(n, shape)
+        return false
+    }
+    let known = fields(shape.kind)
+    let done: Set<str> = Set.new()
+    let in_merge = d.merged.is_some()
+    let keys = std.mem.replace(mut d.merged, .None) ?? Set.new()
+    let from: Option<u64> = .None
+    let children = d.doc.nodes[n].children.clone()
+    let i: u64 = 0
+    while i < children.len() {
+        let (key, value) = (children[i], children[i + 1])
+        i += 2
+        if is_merge(d.doc.nodes[key]) {
+            from = .Some(value)
+            continue
+        }
+        let name = d.read(key, one(if shape.kind == .AnyMap { .Any } else { .Text }))? ?? continue
+        if in_merge {
+            hashable(name)?
+            if keys.contains(name.identity()) { continue }
+            keys.insert(name.identity())
+        }
+        if is_map {
+            if name is .List(_) || name is .Table(_) { fail invalid("yaml: invalid map key: ${name.show()}") }
+            if d.read(value, one(.Any))? is .Some(x) { into.set(name, x) }
+            continue
+        }
+        let .Text(field) = name else { continue }
+        for (have, of) in known {
+            if have != field { continue }
+            if done.contains(have) {
+                d.errors.push("line ${d.doc.nodes[key].line}: field $field already set in type ${shape.go()}")
+                break
+            }
+            done.insert(field.clone())
+            if d.read(value, of)? is .Some(x) { into.set(.Text(have.clone()), x) }
+        }
+    }
+    d.merged = if in_merge { .Some(keys) } else { .None }
+    if from is .Some(m) { d.merge(n, m, shape, mut into)? }
+    true
+}
+
+fn hashable(key: Data) fails { Invalid } {
+    let type = match key {
+        .List(_) => "[]interface {}"
+        .Table(t) => {
+            if t.keys.all({ k => k is .Text(_) }) { "map[string]interface {}" } else { "map[interface {}]interface {}" }
+        }
+        _ => return
+    }
+    fail invalid("yaml: runtime error: hash of unhashable type $type")
+}
+
+const NOT_A_MAPPING: str = "yaml: map merge requires map or sequence of maps as the value"
+
+/// Adds to a table what the value of a `<<` key has that it does not.
+fn Decoder.merge(mut d: Decoder, parent: u64, from: u64, shape: Shape, mut into: Table) fails { Invalid } {
+    let is_outermost = d.merged.is_none()
+    if is_outermost {
+        let keys: Set<str> = Set.new()
+        let children = d.doc.nodes[parent].children.clone()
+        for i in 0..children.len() {
+            if i % 2 == 1 { continue }
+            if d.read(children[i], one(.Any))? is .Some(k) {
+                hashable(k)?
+                keys.insert(k.identity())
+            }
+        }
+        d.merged = .Some(keys)
+    }
+    let sources: Vec<u64> = if d.doc.nodes[from].kind == .Sequence { d.doc.nodes[from].children.clone() } else { [from] }
+    for s in sources {
+        if d.doc.nodes[d.doc.nodes[s].target ?? s].kind != .Mapping { fail invalid(NOT_A_MAPPING.clone()) }
+        d.merge_one(s, shape, mut into)?
+    }
+    if is_outermost { d.merged = .None }
+}
+
+fn Decoder.merge_one(mut d: Decoder, n: u64, shape: Shape, mut into: Table) fails { Invalid } {
+    d.step()?
+    if d.doc.nodes[n].target is .Some(target) {
+        d.enter(n)?
+        d.merge_one(target, shape, mut into)?
+        d.leave(n)
+        return
+    }
+    let _ = d.mapping(n, shape, mut into)?
+}
+
+/// Reads a document as a configuration's fields.
+fn decode(bytes: [u8]) -> Table fails { Invalid } {
+    let doc = cel.yaml.parse(bytes) catch { cel.yaml.Error { message } => fail invalid(message) }
+    let .Some(root) = doc.root else { return Table {} }
+    let d = Decoder { doc, aliases: Set.new() }
+    d.step()?
+    if d.doc.nodes[root].children.is_empty() { return Table {} }
+    let content = d.doc.nodes[root].children[0]
+    let out = d.read(content, one(.Config))?
+    if !d.errors.is_empty() { fail invalid("$TYPE_ERRORS${joined(d.errors, "\n  ")}") }
+    if out is .Some(.Table(t)) { t } else { Table {} }
+}

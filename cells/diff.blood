@@ -1,0 +1,269 @@
+namespace cells
+
+/// Compares lists of lines, given as numbers, by Myers' algorithm: "An O(ND)
+/// Difference Algorithm and Its Variations", in linear space.
+priv struct Myers {
+    x: Vec<i64>
+    y: Vec<i64>
+    /// How far along `x` the furthest paths get on each diagonal, from the start
+    /// and from the end, with the diagonal 0 at `zero`.
+    forward: Vec<i64>
+    backward: Vec<i64>
+    zero: i64
+    /// The lines that differ.
+    deleted: Vec<bool>
+    inserted: Vec<bool>
+}
+
+/// A run of equal lines in the middle of a shortest path, by where it starts and
+/// ends in both lists.
+priv struct Middle { s0: i64, s1: i64, t0: i64, t1: i64 }
+
+priv const FAR: i64 = 4611686018427387904
+
+priv fn Myers.compare(mut m: Myers, from_x: i64, to_x: i64, from_y: i64, to_y: i64) {
+    let (smin, smax, tmin, tmax) = (from_x, to_x, from_y, to_y)
+    while smin < smax && tmin < tmax && m.x[smin.to_u64()] == m.y[tmin.to_u64()] {
+        smin += 1
+        tmin += 1
+    }
+    while smax > smin && tmax > tmin && m.x[(smax - 1).to_u64()] == m.y[(tmax - 1).to_u64()] {
+        smax -= 1
+        tmax -= 1
+    }
+    if smin == smax || tmin == tmax {
+        for i in smin.to_u64()..smax.to_u64() { m.deleted[i] = true }
+        for i in tmin.to_u64()..tmax.to_u64() { m.inserted[i] = true }
+        return
+    }
+    let mid = m.split(smin, smax, tmin, tmax)
+    m.compare(smin, mid.s0, tmin, mid.t0)
+    m.compare(mid.s1, smax, mid.t1, tmax)
+}
+
+/// Searches from both ends until the paths meet. Neither the start nor the end
+/// may be equal.
+priv fn Myers.split(mut m: Myers, smin: i64, smax: i64, tmin: i64, tmax: i64) -> Middle {
+    let (kmin, kmax) = (smin - tmax, smax - tmin)
+    let (fmin, fmax) = (smin - tmin, smin - tmin)
+    let (bmin, bmax) = (smax - tmax, smax - tmax)
+    let is_odd = (smax - smin + tmax - tmin) % 2 != 0
+    m.forward[(m.zero + fmin).to_u64()] = smin
+    m.backward[(m.zero + bmin).to_u64()] = smax
+    loop {
+        if fmin > kmin {
+            fmin -= 1
+            m.forward[(m.zero + fmin - 1).to_u64()] = 0 - FAR
+        } else {
+            fmin += 1
+        }
+        if fmax < kmax {
+            fmax += 1
+            m.forward[(m.zero + fmax + 1).to_u64()] = 0 - FAR
+        } else {
+            fmax -= 1
+        }
+        let k = fmin
+        while k <= fmax {
+            let at = (m.zero + k).to_u64()
+            // Deletions come before insertions if it makes no difference.
+            let s0 = std.num.max(m.forward[at - 1] + 1, m.forward[at + 1])
+            let s = s0
+            while s < smax && s - k < tmax && s >= 0 && s - k >= 0 && m.x[s.to_u64()] == m.y[(s - k).to_u64()] { s += 1 }
+            m.forward[at] = s
+            if is_odd && bmin <= k && k <= bmax && s >= m.backward[at] { return Middle { s0, s1: s, t0: s0 - k, t1: s - k } }
+            k += 2
+        }
+        if bmin > kmin {
+            bmin -= 1
+            m.backward[(m.zero + bmin - 1).to_u64()] = FAR
+        } else {
+            bmin += 1
+        }
+        if bmax < kmax {
+            bmax += 1
+            m.backward[(m.zero + bmax + 1).to_u64()] = FAR
+        } else {
+            bmax -= 1
+        }
+        k = bmin
+        while k <= bmax {
+            let at = (m.zero + k).to_u64()
+            let s1 = std.num.min(m.backward[at - 1], m.backward[at + 1] - 1)
+            let s = s1
+            while s > smin && s - k > tmin && s <= smax && s - k <= tmax && m.x[(s - 1).to_u64()] == m.y[(s - k - 1).to_u64()] { s -= 1 }
+            m.backward[at] = s
+            if !is_odd && fmin <= k && k <= fmax && s <= m.forward[at] { return Middle { s0: s, s1, t0: s - k, t1: s1 - k } }
+            k += 2
+        }
+    }
+}
+
+/// The lines of a text, each with the line break that ends it.
+priv fn lines_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    while start < text.len() {
+        let end = (text.find_from("\n", start) ?? text.len() - 1) + 1
+        out.push(text[start..end].clone())
+        start = end
+    }
+    out
+}
+
+/// Two texts by lines, and which of those are not in the other.
+priv struct Diff {
+    x: Vec<str>
+    y: Vec<str>
+    deleted: Vec<bool>
+    inserted: Vec<bool>
+}
+
+priv fn Diff.of(before: str, after: str) -> Diff {
+    let (x, y) = (lines_of(before), lines_of(after))
+    let deleted = Vec.filled(x.len(), false)
+    let inserted = Vec.filled(y.len(), false)
+    let start: u64 = 0
+    while start < x.len() && start < y.len() && x[start] == y[start] { start += 1 }
+    let (xend, yend) = (x.len(), y.len())
+    while xend > start && yend > start && x[xend - 1] == y[yend - 1] {
+        xend -= 1
+        yend -= 1
+    }
+    // A line that only one of them has differs for sure. The rest is compared by
+    // numbers.
+    let numbers: Map<str, i64> = Map.new()
+    for i in start..xend {
+        if !numbers.contains(x[i]) { numbers.insert(x[i].clone(), numbers.len().to_i64()) }
+    }
+    let in_both: Set<i64> = Set.new()
+    let ys: Vec<i64> = []
+    let y_lines: Vec<u64> = []
+    for i in start..yend {
+        if numbers.lookup(y[i]) is .Some(n) {
+            in_both.insert(n)
+            ys.push(n)
+            y_lines.push(i)
+        } else {
+            inserted[i] = true
+        }
+    }
+    let xs: Vec<i64> = []
+    let x_lines: Vec<u64> = []
+    for i in start..xend {
+        let n = numbers.lookup(x[i]) ?? 0
+        if in_both.contains(n) {
+            xs.push(n)
+            x_lines.push(i)
+        } else {
+            deleted[i] = true
+        }
+    }
+    let (n, k) = (xs.len(), ys.len())
+    let m = Myers {
+        x: xs, y: ys, forward: Vec.filled(n + k + 3, 0i64), backward: Vec.filled(n + k + 3, 0i64), zero: k.to_i64() + 1
+        deleted: Vec.filled(n, false), inserted: Vec.filled(k, false)
+    }
+    m.compare(0, n.to_i64(), 0, k.to_i64())
+    for i in 0..n { deleted[x_lines[i]] = m.deleted[i] }
+    for i in 0..k { inserted[y_lines[i]] = m.inserted[i] }
+    Diff { x, y, deleted, inserted }
+}
+
+/// Lines that change, with some around them, by their numbers in both texts.
+priv struct Hunk { x0: u64, x1: u64, y0: u64, y1: u64 }
+
+/// Collects changes that have at most twice the context between them.
+priv fn Diff.hunks(d: Diff, context: u64) -> Vec<Hunk> {
+    let out: Vec<Hunk> = []
+    let (s, t) = (0u64, 0u64)
+    while s < d.x.len() || t < d.y.len() {
+        let (s0, t0) = (s, t)
+        while s < d.x.len() && d.deleted[s] { s += 1 }
+        while t < d.y.len() && d.inserted[t] { t += 1 }
+        if s == s0 && t == t0 {
+            s += 1
+            t += 1
+            continue
+        }
+        let last = out.len()
+        if last > 0 && s0 - out[last - 1].x1 <= 2 * context {
+            out[last - 1].x1 = s
+            out[last - 1].y1 = t
+        } else {
+            out.push(Hunk { x0: s0, x1: s, y0: t0, y1: t })
+        }
+    }
+    for i in 0..out.len() {
+        let before = std.num.min(out[i].x0, context)
+        let after = std.num.min(d.x.len() - out[i].x1, context)
+        out[i] = Hunk { x0: out[i].x0 - before, x1: out[i].x1 + after, y0: out[i].y0 - before, y1: out[i].y1 + after }
+    }
+    out
+}
+
+/// The edits that make one text of another, each by the byte offsets of whole
+/// lines and what to put there.
+pub fn line_edits(before: str, after: str) -> Vec<(u64, u64, str)> {
+    let d = Diff.of(before, after)
+    let out: Vec<(u64, u64, str)> = []
+    let line: u64 = 0
+    let offset: u64 = 0
+    for h in d.hunks(0) {
+        while line < h.x0 {
+            offset += d.x[line].len()
+            line += 1
+        }
+        let start = offset
+        while line < h.x1 {
+            offset += d.x[line].len()
+            line += 1
+        }
+        let text = ""
+        for l in d.y[h.y0..h.y1] { text.push(l) }
+        out.push((start, offset, text))
+    }
+    out
+}
+
+priv fn range_text(from: u64, to: u64) -> str {
+    if to == from { return "$from,0" }
+    if to == from + 1 { "$to" } else { "${from + 1},${to - from}" }
+}
+
+priv fn push_line(mut out: str, mark: str, line: str) {
+    out.push(mark)
+    out.push(line)
+    if !line.ends_with("\n") { out.push("\n\\ No newline at end of file\n") }
+}
+
+/// What changes from one text to another, in the unified format, but without the
+/// names of files.
+pub fn unified_diff(before: str, after: str) -> str {
+    let d = Diff.of(before, after)
+    let out = ""
+    for h in d.hunks(3) {
+        out.push("@@ -${range_text(h.x0, h.x1)} +${range_text(h.y0, h.y1)} @@\n")
+        let (s, t) = (h.x0, h.y0)
+        while s < h.x1 || t < h.y1 {
+            if s < h.x1 && d.deleted[s] {
+                push_line(mut out, "-", d.x[s])
+                s += 1
+            } else if t < h.y1 && d.inserted[t] {
+                push_line(mut out, "+", d.y[t])
+                t += 1
+            } else {
+                push_line(mut out, " ", d.x[s])
+                s += 1
+                t += 1
+            }
+        }
+    }
+    out
+}
+
+test "a diff has the lines around changes" {
+    assert unified_diff("a\nb\nc\nd\ne\nf", "a\nb\nc\nd\nE\nf") == "@@ -2,5 +2,5 @@\n b\n c\n d\n-e\n+E\n f\n\\ No newline at end of file\n"
+    assert unified_diff("", "a\n") == "@@ -0,0 +1 @@\n+a\n"
+    assert unified_diff("a\n", "a\n") == ""
+}

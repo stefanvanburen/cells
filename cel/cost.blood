@@ -1,0 +1,361 @@
+namespace cel.cost
+
+/// What evaluating overloads costs, as `library since overload style formula`.
+/// `since` is the first version of the library to charge that. Arguments are
+/// `t`, `a0`, `a1`… if `style` is `M`, for members, and `a0`, `a1`… if it is `F`;
+/// `r` is the result. A formula works on the sizes of those, and `(length x)` is
+/// that of the value itself where `x` is an optional.
+priv const TABLE: str = r#"stdlib 0 add_bytes F (scale 1/10 (+ a0 a1))
+stdlib 0 add_list F 1
+stdlib 0 add_string F (scale 1/10 (+ a0 a1))
+stdlib 0 bytes_to_string F (scale 1/10 a0)
+stdlib 0 conditional F 0 nofloor
+stdlib 0 contains_string M (scale 1/100 (* t a0))
+stdlib 0 ends_with_string M (scale 1/10 a0)
+stdlib 0 equals F (scale 1/10 (min a0 a1))
+stdlib 0 greater_bytes F (scale 1/10 (min a0 a1))
+stdlib 0 greater_equals_bytes F (scale 1/10 (min a0 a1))
+stdlib 0 greater_equals_string F (scale 1/10 (min a0 a1))
+stdlib 0 greater_string F (scale 1/10 (min a0 a1))
+stdlib 0 in_list F a1
+stdlib 0 index_list F 1
+stdlib 0 index_map F 1
+stdlib 0 less_bytes F (scale 1/10 (min a0 a1))
+stdlib 0 less_equals_bytes F (scale 1/10 (min a0 a1))
+stdlib 0 less_equals_string F (scale 1/10 (min a0 a1))
+stdlib 0 less_string F (scale 1/10 (min a0 a1))
+stdlib 0 logical_and F 0 nofloor
+stdlib 0 logical_or F 0 nofloor
+stdlib 0 matches F (scale 1/40 (* (+ a0 1) a1))
+stdlib 0 matches_string M (scale 1/40 (* (+ t 1) a0))
+stdlib 0 not_equals F (scale 1/10 (min a0 a1))
+stdlib 0 optional_none F 1
+stdlib 0 optional_of F 1
+stdlib 0 optional_ofNonZeroValue F 1
+stdlib 0 optional_orValue_value M 0 nofloor
+stdlib 0 optional_or_optional M 0 nofloor
+stdlib 0 optional_value M 1
+stdlib 0 starts_with_string M (scale 1/10 a0)
+stdlib 0 string_format M (scale 1/10 t)
+stdlib 0 string_to_bytes F (scale 1/10 a0)
+stdlib 0 strings_quote F (scale 1/10 a0)
+optional 3 optional_hasValue_value F (scale 1/10 (min (length a0) (length a1)))
+optional 4 optional_hasValue_value F (scale 1/10 (min (length a0) (length a1)))
+optional 5 optional_hasValue_value F (scale 1/10 (min (length a0) (length a1)))
+encoders 1 base64_decode_string F (+ 1 (scale 1/10 (length a0)))
+encoders 1 base64_encode_bytes F (+ 1 (scale 1/10 (length a0)))
+encoders 1 json_encode_dyn F 18446744073709551615
+encoders 2 base64_decode_string F (+ 1 (scale 1/10 (length a0)))
+encoders 2 base64_decode_url_string F (+ 1 (scale 1/10 (length a0)))
+encoders 2 base64_encode_bytes F (+ 1 (scale 1/10 (length a0)))
+encoders 2 base64_encode_url_bytes F (+ 1 (scale 1/10 (length a0)))
+encoders 2 json_encode_dyn F 18446744073709551615
+encoders 2 json_parse_string F 18446744073709551615
+encoders 2 json_parse_string_type F 18446744073709551615
+encoders 2 yaml_encode_dyn F 18446744073709551615
+encoders 2 yaml_parse_string F 18446744073709551615
+encoders 2 yaml_parse_string_type F 18446744073709551615
+encoders 3 base64_decode_string F (+ 1 (scale 1/10 (length a0)))
+encoders 3 base64_decode_url_string F (+ 1 (scale 1/10 (length a0)))
+encoders 3 base64_encode_bytes F (+ 1 (scale 1/10 (length a0)))
+encoders 3 base64_encode_url_bytes F (+ 1 (scale 1/10 (length a0)))
+encoders 3 json_encode_dyn F 18446744073709551615
+encoders 3 json_parse_string F 18446744073709551615
+encoders 3 json_parse_string_type F 18446744073709551615
+encoders 3 yaml_encode_dyn F 18446744073709551615
+encoders 3 yaml_parse_string F 18446744073709551615
+encoders 3 yaml_parse_string_type F 18446744073709551615
+hmac 0 hmac_digest_bytes_string F 18446744073709551615
+hmac 0 hmac_digest_string_string F 18446744073709551615
+hmac 0 hmac_equal_bytes_bytes F 18446744073709551615
+jwt 0 optional_hasValue_value F (scale 1/10 (min (length a0) (length a1)))
+lists 3 list_bool_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 3 list_bool_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 3 list_bytes_sort M (+ 11 (scale 21/10 (* (length t) (length t))))
+lists 3 list_bytes_sortByAssociatedKeys M (+ 11 (scale 21/10 (* (length a0) (length a0))))
+lists 3 list_distinct M (+ 11 (scale 21/10 (* (length t) (length t))))
+lists 3 list_double_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 3 list_double_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 3 list_flatten M (+ 11 (length t))
+lists 3 list_flatten_int M (+ 11 (* (length t) (int a0 1)))
+lists 3 list_google.protobuf.Duration_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 3 list_google.protobuf.Duration_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 3 list_google.protobuf.Timestamp_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 3 list_google.protobuf.Timestamp_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 3 list_int_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 3 list_int_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 3 list_reverse M (+ 11 (length r))
+lists 3 list_slice M (+ 11 (length r))
+lists 3 list_string_sort M (+ 11 (scale 21/10 (* (length t) (length t))))
+lists 3 list_string_sortByAssociatedKeys M (+ 11 (scale 21/10 (* (length a0) (length a0))))
+lists 3 list_uint_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 3 list_uint_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 3 lists_range F (+ 11 (length r))
+lists 4 list_bool_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 4 list_bool_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 4 list_bytes_sort M (+ 11 (scale 21/10 (* (length t) (length t))))
+lists 4 list_bytes_sortByAssociatedKeys M (+ 11 (scale 21/10 (* (length a0) (length a0))))
+lists 4 list_distinct M (+ 11 (scale 21/10 (* (length t) (length t))))
+lists 4 list_double_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 4 list_double_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 4 list_flatten M (+ 11 (length r))
+lists 4 list_flatten_int M (+ 11 (length r))
+lists 4 list_google.protobuf.Duration_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 4 list_google.protobuf.Duration_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 4 list_google.protobuf.Timestamp_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 4 list_google.protobuf.Timestamp_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 4 list_int_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 4 list_int_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 4 list_reverse M (+ 11 (length r))
+lists 4 list_slice M (+ 11 (length r))
+lists 4 list_string_sort M (+ 11 (scale 21/10 (* (length t) (length t))))
+lists 4 list_string_sortByAssociatedKeys M (+ 11 (scale 21/10 (* (length a0) (length a0))))
+lists 4 list_uint_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 4 list_uint_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 4 lists_range F (+ 11 (length r))
+lists 5 list_bool_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 5 list_bool_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 5 list_bytes_sort M (+ 11 (scale 21/10 (* (length t) (length t))))
+lists 5 list_bytes_sortByAssociatedKeys M (+ 11 (scale 21/10 (* (length a0) (length a0))))
+lists 5 list_distinct M (+ 11 (scale 21/10 (* (length t) (length t))))
+lists 5 list_double_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 5 list_double_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 5 list_flatten M (+ 11 (length r))
+lists 5 list_flatten_int M (+ 11 (length r))
+lists 5 list_google.protobuf.Duration_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 5 list_google.protobuf.Duration_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 5 list_google.protobuf.Timestamp_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 5 list_google.protobuf.Timestamp_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 5 list_hasAll_list M (+ 1 (scale 1/1 (* (length t) (length a0))))
+lists 5 list_hasAny_list M (+ 1 (scale 1/1 (* (length t) (length a0))))
+lists 5 list_hasExactly_list M (+ 1 (scale 2/1 (* (length t) (length a0))))
+lists 5 list_hasOnly_list M (+ 1 (scale 1/1 (* (length t) (length a0))))
+lists 5 list_int_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 5 list_int_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 5 list_reverse M (+ 11 (length r))
+lists 5 list_slice M (+ 11 (length r))
+lists 5 list_string_sort M (+ 11 (scale 21/10 (* (length t) (length t))))
+lists 5 list_string_sortByAssociatedKeys M (+ 11 (scale 21/10 (* (length a0) (length a0))))
+lists 5 list_uint_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 5 list_uint_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 5 lists_range F (+ 11 (length r))
+lists 6 list_bool_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 6 list_bool_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 6 list_bytes_sort M (+ 11 (scale 21/10 (* (length t) (length t))))
+lists 6 list_bytes_sortByAssociatedKeys M (+ 11 (scale 21/10 (* (length a0) (length a0))))
+lists 6 list_distinct M (+ 11 (scale 21/10 (* (length t) (length t))))
+lists 6 list_double_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 6 list_double_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 6 list_flatten M (+ 11 (length r))
+lists 6 list_flatten_int M (+ 11 (length r))
+lists 6 list_google.protobuf.Duration_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 6 list_google.protobuf.Duration_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 6 list_google.protobuf.Timestamp_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 6 list_google.protobuf.Timestamp_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 6 list_hasAll_list M (+ 1 (scale 1/1 (* (length t) (length a0))))
+lists 6 list_hasAny_list M (+ 1 (scale 1/1 (* (length t) (length a0))))
+lists 6 list_hasExactly_list M (+ 1 (scale 2/1 (* (length t) (length a0))))
+lists 6 list_hasOnly_list M (+ 1 (scale 1/1 (* (length t) (length a0))))
+lists 6 list_int_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 6 list_int_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 6 list_reverse M (+ 11 (length r))
+lists 6 list_slice M (+ 11 (length r))
+lists 6 list_string_sort M (+ 11 (scale 21/10 (* (length t) (length t))))
+lists 6 list_string_sortByAssociatedKeys M (+ 11 (scale 21/10 (* (length a0) (length a0))))
+lists 6 list_uint_sort M (+ 11 (scale 2/1 (* (length t) (length t))))
+lists 6 list_uint_sortByAssociatedKeys M (+ 11 (scale 2/1 (* (length a0) (length a0))))
+lists 6 lists_range F (+ 11 (length r))
+math 3 math_@max_list_double F (+ 1 (length a0))
+math 3 math_@max_list_int F (+ 1 (length a0))
+math 3 math_@max_list_uint F (+ 1 (length a0))
+math 3 math_@min_list_double F (+ 1 (length a0))
+math 3 math_@min_list_int F (+ 1 (length a0))
+math 3 math_@min_list_uint F (+ 1 (length a0))
+network 0 cidr_contains_cidr M (+ (scale 1/5 (min (length t) 16)) (scale 1/10 (min (length t) 16)) 1)
+network 0 cidr_contains_cidr_string M (+ (scale 1/5 (min (length t) 16)) (scale 1/10 (min (length t) 16)) 1 (scale 1/10 (length a0)))
+network 0 cidr_contains_ip_ip M (scale 1/5 (min (length t) 16))
+network 0 cidr_contains_ip_string M (+ (scale 1/5 (min (length t) 16)) (scale 1/10 (length a0)))
+network 0 cidr_ip M 1
+network 0 cidr_is_mask M 1
+network 0 cidr_masked M 1
+network 0 cidr_prefix_length M 1
+network 0 cidr_to_string F 1
+network 0 ip_family M 1
+network 0 ip_is_canonical F (scale 1/5 (length a0))
+network 0 ip_is_global_unicast M 1
+network 0 ip_is_link_local_multicast M 1
+network 0 ip_is_link_local_unicast M 1
+network 0 ip_is_loopback M 1
+network 0 ip_is_unspecified M 1
+network 0 ip_to_string F 1
+network 0 is_cidr F (scale 1/10 (length a0))
+network 0 is_ip F (scale 1/10 (length a0))
+network 0 string_to_cidr F (scale 1/10 (length a0))
+network 0 string_to_ip F (scale 1/10 (length a0))
+regex 0 regex_extractAll_string_string F (+ 11 (scale 1/40 (* (+ (length a0) 1) (+ (length a1) 1))) (length r))
+regex 0 regex_extract_string_string F (+ 1 (scale 1/40 (* (+ (length a0) 1) (+ (length a1) 1))) r)
+regex 0 regex_replace_string_string_string F (+ 1 (scale 1/40 (* (+ (length a0) 1) (+ (length a1) 1))) (length r))
+regex 0 regex_replace_string_string_string_int F (+ 1 (scale 1/40 (* (+ (length a0) 1) (+ (length a1) 1))) (length r))
+regex 1 regex_extractAll_string_string F (+ 11 (scale 1/40 (* (+ (length a0) 1) (+ (length a1) 1))) (length r))
+regex 1 regex_extract_string_string F (+ 1 (scale 1/40 (* (+ (length a0) 1) (+ (length a1) 1))) r)
+regex 1 regex_replace_string_string_string F (+ 1 (scale 1/40 (* (+ (length a0) 1) (+ (length a1) 1))) (length r))
+regex 1 regex_replace_string_string_string_int F (+ 1 (scale 1/40 (* (+ (length a0) 1) (+ (length a1) 1))) (length r))
+sets 0 list_sets_contains_list F (+ 1 (scale 1/1 (* (length a0) (length a1))))
+sets 0 list_sets_equivalent_list F (+ 1 (scale 2/1 (* (length a0) (length a1))))
+sets 0 list_sets_intersects_list F (+ 1 (scale 1/1 (* (length a0) (length a1))))
+sets 1 list_sets_contains_list F (+ 1 (scale 1/1 (* (length a0) (length a1))))
+sets 1 list_sets_equivalent_list F (+ 1 (scale 2/1 (* (length a0) (length a1))))
+sets 1 list_sets_intersects_list F (+ 1 (scale 1/1 (* (length a0) (length a1))))
+strings 5 list_join M (+ 1 (scale 1/10 (+ (length t) 1)) (length r))
+strings 5 list_join_string M (+ 1 (scale 1/10 (+ (length t) 1)) (length r))
+strings 5 string_char_at_int M (+ 2 (scale 1/10 (length t)))
+strings 5 string_index_of_string M (+ 1 (scale 1/10 (* (length t) (length a0))))
+strings 5 string_index_of_string_int M (+ 1 (scale 1/10 (* (length t) (length a0))))
+strings 5 string_last_index_of_string M (+ 1 (scale 1/10 (* (length t) (length a0))))
+strings 5 string_last_index_of_string_int M (+ 1 (scale 1/10 (* (length t) (length a0))))
+strings 5 string_lower_ascii M (+ 1 (scale 1/10 (length t)) (length r))
+strings 5 string_replace_string_string M (+ 1 (scale 1/10 (* (max 1 (length t)) (max 1 (length a0)))) (length r))
+strings 5 string_replace_string_string_int M (+ 1 (scale 1/10 (* (max 1 (length t)) (max 1 (length a0)))) (length r))
+strings 5 string_reverse M (+ 1 (scale 1/10 (length t)) (length r))
+strings 5 string_split_string M (+ 11 (scale 1/10 (+ (length t) 1)) (length r))
+strings 5 string_split_string_int M (+ 11 (scale 1/10 (+ (length t) 1)) (length r))
+strings 5 string_substring_int M (+ 1 (scale 1/10 (length t)) (length r))
+strings 5 string_substring_int_int M (+ 1 (scale 1/10 (length t)) (length r))
+strings 5 string_trim M (+ 1 (scale 1/10 (length t)) (length r))
+strings 5 string_upper_ascii M (+ 1 (scale 1/10 (length t)) (length r))
+"#
+
+pub const LIMIT: u64 = 1000000
+
+@derive(std.Eq)
+pub enum Op { Number, Argument, Result, Length, Int, Add, Multiply, Max, Min, Scale }
+
+/// A formula in prefix form. `a` and `b` are the number, the place of the
+/// argument or the factor's numerator and denominator.
+pub struct Formula {
+    pub op: Op
+    pub a: u64 = 0
+    pub b: u64 = 0
+    pub of: Vec<Formula> = []
+}
+
+pub struct Costs { pub formulas: Map<str, Formula> }
+
+priv struct Reader {
+    words: Vec<str>
+    at: u64 = 0
+    shift: u64
+}
+
+priv fn Reader.next(mut r: Reader) -> str {
+    r.at += 1
+    r.words[r.at - 1].clone()
+}
+
+priv fn number(s: str) -> u64 { cel.number.parse_uint(s) ?? 0 }
+
+priv fn Reader.formula(mut r: Reader) -> Formula {
+    let w = r.next()
+    if w == "t" { return Formula { op: .Argument, a: 0 } }
+    if w == "r" { return Formula { op: .Result } }
+    if w.starts_with("a") { return Formula { op: .Argument, a: number(w[1..w.len()]) + r.shift } }
+    if w != "(" { return Formula { op: .Number, a: number(w) } }
+    let name = r.next()
+    let f = Formula { op: match name {
+        "length" => .Length
+        "int" => .Int
+        "+" => .Add
+        "*" => .Multiply
+        "max" => .Max
+        "min" => .Min
+        _ => .Scale
+    } }
+    if name == "scale" {
+        let factor = r.next()
+        let slash = factor.find("/") ?? 0
+        f.a = number(factor[0..slash])
+        f.b = number(factor[slash + 1..factor.len()])
+    }
+    while r.words[r.at] != ")" { f.of.push(r.formula()) }
+    r.at += 1
+    f
+}
+
+/// Reads the costs that apply in an environment with the given libraries.
+pub fn load(libraries: Map<str, u64>) -> Costs {
+    let out = Costs { formulas: Map.new() }
+    for line in TABLE.split("\n") {
+        if line.is_empty() { continue }
+        let words = line.replace("(", "( ").replace(")", " )").split(" ")
+        if words[0] != "stdlib" {
+            let have = libraries.lookup(words[0]) ?? continue
+            if have < number(words[1]) { continue }
+        }
+        let r = Reader { words: words[4..words.len()].to_vec(), shift: if words[3] == "M" { 1 } else { 0 } }
+        out.formulas.insert(words[2].clone(), r.formula())
+    }
+    out
+}
+
+/// The size of a value: its length, or 1 if it has none.
+priv fn size(h: cel.value.Heap, v: cel.value.Value) -> u64 {
+    if v is .Optional(inner) {
+        let i = inner ?? return 1
+        return 1 + size(h, h.optionals[i])
+    }
+    (h.size(v) ?? 1).to_u64()
+}
+
+priv fn length(h: cel.value.Heap, v: cel.value.Value) -> u64 {
+    match v {
+        .Optional(inner) => if inner is .Some(i) { (h.size(h.optionals[i]) ?? 1).to_u64() } else { 1 }
+        .Unknown | .Error(_) => 0
+        _ => size(h, v)
+    }
+}
+
+const MAX: u64 = 18446744073709551615
+
+priv fn operand(f: Formula, args: Vec<cel.value.Value>, result: cel.value.Value) -> cel.value.Value {
+    if f.op == .Result { result.clone() } else if f.a < args.len() { args[f.a].clone() } else { .Unknown }
+}
+
+pub fn Formula.apply(f: Formula, h: cel.value.Heap, args: Vec<cel.value.Value>, result: cel.value.Value) -> u64 {
+    match f.op {
+        .Number => f.a
+        .Argument => if f.a < args.len() { size(h, args[f.a]) } else { 0 }
+        .Result => size(h, result)
+        .Length => length(h, operand(f.of[0], args, result))
+        .Int => match operand(f.of[0], args, result) {
+            .Int(n) => if n < 0 { 0 } else { n.to_u64() }
+            .Uint(n) => n
+            _ => f.of[1].a
+        }
+        .Add => {
+            let sum: u64 = 0
+            for x in f.of { sum = sum.checked_add(x.apply(h, args, result)) ?? MAX }
+            sum
+        }
+        .Multiply => {
+            let product: u64 = 1
+            for x in f.of { product = product.checked_mul(x.apply(h, args, result)) ?? MAX }
+            product
+        }
+        .Max => std.num.max(f.of[0].apply(h, args, result), f.of[1].apply(h, args, result))
+        .Min => std.num.min(f.of[0].apply(h, args, result), f.of[1].apply(h, args, result))
+        .Scale => {
+            let scaled = f.of[0].apply(h, args, result).checked_mul(f.a) ?? return MAX
+            (scaled + f.b - 1) / f.b
+        }
+    }
+}
+
+/// What a call costs, given the overload it is known to use if there is one.
+pub fn Costs.of(c: Costs, h: cel.value.Heap, overload: str, args: Vec<cel.value.Value>, result: cel.value.Value) -> u64 {
+    if c.formulas.get_view(overload) is .Some(f) {
+        if overload != "optional_hasValue_value" { return std.num.max(f.apply(h, args, result), 1) }
+        let known: Vec<cel.value.Value> = []
+        for a in args { known.push(if a is .Unknown { .Null } else { a.clone() }) }
+        f.apply(h, known, result)
+    } else { 1 }
+}

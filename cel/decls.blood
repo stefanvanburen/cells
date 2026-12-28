@@ -1,0 +1,108 @@
+namespace cel.decls
+
+/// One of the signatures of a function.
+pub struct Overload {
+    pub id: str
+    /// Whether it is called on a receiver, which is its first argument.
+    pub member: bool
+    pub args: Vec<cel.types.Type>
+    pub result: cel.types.Type
+    /// Whether it accepts arguments that failed to evaluate.
+    pub lax: bool = false
+    pub params: Vec<str> = []
+    pub examples: Vec<str> = []
+}
+
+pub struct Function {
+    pub name: str
+    pub doc: str = ""
+    pub overloads: Vec<Overload> = []
+    /// Whether expressions cannot refer to it.
+    pub hidden: bool = false
+}
+
+pub struct Variable {
+    pub name: str
+    pub type: cel.types.Type
+    pub doc: str = ""
+    pub value: Option<cel.ast.Constant> = .None
+}
+
+/// A declaration that contradicts another.
+pub struct Conflict { pub message: str }
+
+pub fn Overload.new(id: str, member: bool, move args: Vec<cel.types.Type>, move result: cel.types.Type) -> Overload {
+    let params: Vec<str> = []
+    result.collect_params(mut params)
+    for a in args { a.collect_params(mut params) }
+    Overload { id: id.clone(), member, args, result, params }
+}
+
+priv fn same_signature(a: Overload, b: Overload) -> bool {
+    if a.member != b.member || a.args.len() != b.args.len() { return false }
+    for i in 0..a.args.len() {
+        if !a.args[i].is_equivalent(b.args[i]) { return false }
+    }
+    a.result.is_equivalent(b.result)
+}
+
+/// Whether some arguments would suit both signatures.
+priv fn overlaps(a: Overload, b: Overload) -> bool {
+    if a.member != b.member || a.args.len() != b.args.len() { return false }
+    for i in 0..a.args.len() {
+        if !a.args[i].accepts(b.args[i]) && !b.args[i].accepts(a.args[i]) { return false }
+    }
+    true
+}
+
+pub fn Function.add(mut f: Function, move o: Overload) fails { Conflict } {
+    for i in 0..f.overloads.len() {
+        let have = f.overloads[i]
+        if have.id != o.id {
+            if overlaps(have, o) {
+                fail Conflict { message: "overload signature collision in function ${f.name}: ${have.id} collides with ${o.id}" }
+            }
+            continue
+        }
+        if !same_signature(have, o) || have.lax != o.lax {
+            fail Conflict { message: "overload redefinition in function. ${f.name}: ${o.id} has multiple definitions" }
+        }
+        if !o.examples.is_empty() { f.overloads[i].examples = o.examples }
+        return
+    }
+    f.overloads.push(o)
+}
+
+/// Adds the overloads of another declaration of the same function, whose
+/// documentation wins.
+pub fn Function.merge(mut f: Function, move other: Function) fails { Conflict } {
+    if !other.doc.is_empty() { f.doc = other.doc.clone() }
+    for o in other.overloads {
+        f.add(o.clone()) catch {
+            Conflict { message } => fail Conflict { message: "function declaration merge failed: $message" }
+        }
+    }
+}
+
+/// Joins examples and parts them again where a line is blank, which is how
+/// cel-go keeps them.
+pub fn part_examples(given: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let current = ""
+    let is_open = false
+    for example in given {
+        for line in example.split("\n") {
+            if line.trim().is_empty() {
+                if is_open { out.push(current.clone()) }
+                current = ""
+                is_open = false
+                continue
+            }
+            if is_open { current.push("\n") }
+            current.push(line)
+            is_open = true
+        }
+    }
+    if is_open { out.push(current) }
+    out
+}

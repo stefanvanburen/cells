@@ -1,0 +1,485 @@
+namespace cells
+
+/// The column to break lines at, if they can be.
+priv const WIDTH: i64 = 100
+
+/// What a broken group is indented by.
+priv const INDENT: str = "  "
+
+/// The space before a token.
+@derive(Copy, Eq)
+priv enum Gap {
+    /// As [Formatter.default_gap] has it.
+    Default
+    Nothing
+    Space
+    /// A space, or a line break if the group is broken.
+    SoftLine
+    /// Nothing, or a line break if the group is broken.
+    SoftBreak
+    /// A line break, which breaks the group.
+    Line
+}
+
+/// One of the things in brackets, separated by commas.
+priv enum Item {
+    Expr { expr: u64 }
+    Entry { key: u64, value: u64 }
+    Field { id: i64, value: u64 }
+}
+
+/// Lays out the tokens of an expression, in order. The functions that walk it
+/// say where its parts begin, and [Formatter.emit_before] writes every token up
+/// to there, so that one that nothing mentions, such as a dot, is still written.
+priv struct Formatter {
+    t: Tokens
+    a: cel.ast.Ast
+    spans: Spans
+    out: Layout
+    /// The next token to write.
+    next: u64 = 0
+    /// The space before the next token that is not a comment.
+    gap: Gap = .Default
+    started: bool = false
+    /// Whether the next expression is an operand of a chain of operators.
+    operand: bool = false
+    /// The comment at the end of the line of the last token written, held back
+    /// since a trailing comma may have to come first.
+    trailing: Option<u64> = .None
+}
+
+/// The tokens to be kept, which is all but a comma before a closing bracket.
+priv fn kept(text: str) -> Vec<str> {
+    let t = Tokens.new(text)
+    let out: Vec<str> = []
+    for i in 0..t.list.len() {
+        if t.list[i].kind == cel.lex.COMMA && is_closing(t.kind(t.after(.Some(i)))) { continue }
+        out.push(trim_blanks(t.text_of(i)))
+    }
+    out
+}
+
+/// Cuts off the spaces, tabs and carriage returns at the end.
+priv fn trim_blanks(text: str) -> str {
+    let n = text.len()
+    while n > 0 && (text.byte(n - 1) == ' ' || text.byte(n - 1) == '\t' || text.byte(n - 1) == '\r') { n -= 1 }
+    text[0..n].clone()
+}
+
+/// Formats an expression that parses.
+///
+/// The result has the same tokens, comments included, and differs only in the
+/// space between them, but for the trailing comma of a list, map or message,
+/// which is there exactly if that is broken across lines. A line can break after
+/// the operators of a chain, around arguments, elements and the branches of a
+/// conditional, before the calls of a chain of them, and inside parentheses.
+/// Each of those is a group, which is on one line if it fits, unless there is a
+/// line break at one of these places already or a comment that needs one.
+///
+/// Nothing if the tokens would not be the same after all.
+pub fn format(d: Document) -> Option<str> {
+    if d.ast is .Some(a) {
+        let f = Formatter { t: d.tokens.clone(), a: a.clone(), spans: Spans.of(d.tokens, a), out: Layout { limit: WIDTH } }
+        let whole = f.out.group()
+        f.expr(a.root)
+        f.emit_before(f.t.list.len())
+        f.flush()
+        f.out.close(whole)
+        let out = f.out.render()
+        if d.text.ends_with("\n") { out.push("\n") }
+        if kept(d.text) == kept(out) { return .Some(out) }
+    }
+    .None
+}
+
+priv fn Formatter.text(mut f: Formatter, text: str) { f.out.text(text, .Always) }
+
+/// Writes the tokens before one.
+priv fn Formatter.emit_before(mut f: Formatter, end: u64) {
+    while f.next < end && f.next < f.t.list.len() {
+        let i = f.next
+        f.flush()
+        if f.t.list[i].kind == cel.lex.COMMENT {
+            // One at the end of a line is written with the token it follows, so
+            // this is on a line of its own.
+            if f.started { f.text(f.line_break(i)) }
+            f.text(f.comment(i))
+            f.text("\n")
+        } else {
+            let gap = if f.gap == .Default { f.default_gap(i) } else { f.gap }
+            f.gap = .Default
+            f.write_gap(gap, i)
+            f.text(f.t.text_of(i))
+            if f.ends_line(i + 1) {
+                f.trailing = .Some(i + 1)
+                f.next = i + 1
+            }
+        }
+        f.started = true
+        f.next += 1
+    }
+}
+
+/// Writes the tokens up to and including one.
+priv fn Formatter.emit(mut f: Formatter, token: Option<u64>) {
+    if token is .Some(i) { f.emit_before(i + 1) }
+}
+
+/// Writes what is before the next token by itself: the comments on lines of their
+/// own, and the space set for it. They would otherwise be inside a group about to
+/// start there and break that, rather than the one outside.
+priv fn Formatter.place_gap(mut f: Formatter) {
+    f.emit_before(f.next_token())
+    if f.gap != .Default {
+        f.flush()
+        let gap = f.gap
+        f.write_gap(gap, f.next_token())
+        f.gap = .Nothing
+    }
+}
+
+priv fn Formatter.write_gap(mut f: Formatter, gap: Gap, i: u64) {
+    let breaks = f.line_break(i)
+    let is_soft = gap == .SoftLine || gap == .SoftBreak
+    if i > 0 && f.t.list[i - 1].kind == cel.lex.COMMENT && breaks == "\n\n" {
+        f.text(breaks)
+    } else if gap == .Line || (is_soft && f.is_broken_before(i)) {
+        f.text(breaks)
+    } else if gap == .Space {
+        f.text(" ")
+    } else if is_soft {
+        if gap == .SoftLine { f.out.text(" ", .Flat) }
+        f.out.text(breaks, .Broken)
+    }
+}
+
+/// Counts the line breaks between two tokens.
+priv fn Formatter.breaks(f: Formatter, from: u64, to: u64) -> u64 {
+    f.t.text[f.t.list[from].end..f.t.list[to].start].count("\n")
+}
+
+/// Whether there is a line break between a token and the one before it that is
+/// not a comment.
+priv fn Formatter.is_broken_before(f: Formatter, i: u64) -> bool {
+    if f.t.before(.Some(i)) is .Some(p) { f.breaks(p, i) > 0 } else { false }
+}
+
+/// Whether a token is a comment on the line of the one before it.
+priv fn Formatter.ends_line(f: Formatter, i: u64) -> bool {
+    i > 0 && f.t.kind(.Some(i)) == cel.lex.COMMENT && f.breaks(i - 1, i) == 0
+}
+
+/// Writes the comment held back to end the line, if there is one.
+priv fn Formatter.flush(mut f: Formatter) {
+    if f.trailing is .Some(i) {
+        f.text(" ")
+        f.text(f.comment(i))
+        f.text("\n")
+        f.trailing = .None
+    }
+}
+
+priv fn Formatter.comment(f: Formatter, i: u64) -> str { trim_blanks(f.t.text_of(i)) }
+
+/// A line break before a token, or two to keep a blank line.
+priv fn Formatter.line_break(f: Formatter, i: u64) -> str { if i > 0 && f.breaks(i - 1, i) >= 2 { "\n\n" } else { "\n" } }
+
+/// A space between words and around binary operators, but not inside brackets,
+/// around dots, before a comma or a colon, after a unary operator, or between a
+/// name and the bracket after it.
+priv fn Formatter.default_gap(f: Formatter, i: u64) -> Gap {
+    let kind = f.t.list[i].kind
+    let before = f.t.before(.Some(i))
+    let last = f.t.kind(before)
+    if before.is_none() || is_closing(kind) || kind == cel.lex.COMMA || kind == cel.lex.DOT || kind == cel.lex.COLON { return .Nothing }
+    if is_opening(last) || last == cel.lex.DOT || last == cel.lex.EXCLAM { return .Nothing }
+    if is_opening(kind) {
+        if is_name_kind(last) || last == cel.lex.RPAREN || last == cel.lex.RBRACKET { .Nothing } else { .Space }
+    } else if last == cel.lex.MINUS && !ends_operand(f.t.kind(f.t.before(before))) {
+        .Nothing
+    } else if last == cel.lex.QUESTIONMARK && f.marks_optional(before) {
+        .Nothing
+    } else {
+        .Space
+    }
+}
+
+/// Whether a `-` after such a token subtracts.
+priv fn ends_operand(kind: i64) -> bool { is_name_kind(kind) || is_closing(kind) || is_literal(kind) }
+
+pub fn is_literal(kind: i64) -> bool {
+    (kind >= cel.lex.CEL_TRUE && kind <= cel.lex.NUL) || (kind >= cel.lex.NUM_FLOAT && kind <= cel.lex.BYTES)
+}
+
+/// Whether a `?` is of an optional field or element rather than a conditional.
+priv fn Formatter.marks_optional(f: Formatter, i: Option<u64>) -> bool {
+    let last = f.t.kind(f.t.before(i))
+    last == cel.lex.DOT || last == cel.lex.LBRACKET || last == cel.lex.LBRACE || last == cel.lex.COMMA
+}
+
+/// The next token to write that is not a comment.
+priv fn Formatter.next_token(f: Formatter) -> u64 {
+    let i = f.next
+    while f.t.kind(.Some(i)) == cel.lex.COMMENT { i += 1 }
+    i
+}
+
+/// The parentheses that open around an expression, outermost first.
+priv fn Formatter.parentheses(f: Formatter, e: u64) -> Vec<u64> {
+    let n = f.spans.by_id.lookup(f.a.exprs[e].id) ?? return []
+    let s = f.spans.list[n]
+    if s.empty { return [] }
+    let out = parentheses(f.t, s.start, s.end)
+    out.reverse()
+    out
+}
+
+/// Writes an expression with any parentheses around it.
+priv fn Formatter.expr(mut f: Formatter, e: u64) {
+    // An operand indents the lines it breaks onto, unless parentheses do.
+    let operand = f.operand
+    f.operand = false
+    let opens = f.parentheses(e)
+    f.parenthesized(e, opens, 0, operand && opens.is_empty())
+}
+
+priv fn Formatter.parenthesized(mut f: Formatter, e: u64, opens: Vec<u64>, depth: u64, operand: bool) {
+    if depth == opens.len() {
+        f.bare(e, operand)
+        return
+    }
+    f.emit(.Some(opens[depth]))
+    let group = f.out.group()
+    let inner = f.out.indent(INDENT)
+    f.gap = .SoftBreak
+    f.parenthesized(e, opens, depth + 1, operand)
+    f.out.close(inner)
+    f.gap = .SoftBreak
+    f.emit(f.t.partner(.Some(opens[depth])))
+    f.out.close(group)
+}
+
+/// Writes an expression without the parentheses around it.
+priv fn Formatter.bare(mut f: Formatter, e: u64, operand: bool) {
+    if f.call_of(e).is_some() {
+        f.call_chain(e)
+        return
+    }
+    let id = f.a.exprs[e].id
+    let at = f.t.anchor(f.a, id)
+    let items: Vec<Item> = []
+    match f.a.exprs[e].kind {
+        .Select { operand: inner, .. } => {
+            f.expr(inner)
+        }
+        .Call { function, args, .. } => {
+            if function == cel.ast.CONDITIONAL {
+                f.conditional(e)
+                return
+            }
+            if infix_precedence(function).is_some() {
+                f.chain(e, operand)
+                return
+            }
+            // A unary operator, an index or an optional selection.
+            for arg in args.clone() { f.expr(arg) }
+        }
+        .List { elements, .. } => {
+            for x in elements { items.push(.Expr(x)) }
+            f.bracketed(at, items)
+            return
+        }
+        .MapLiteral(entries) => {
+            for m in entries { items.push(.Entry { key: m.key, value: m.value }) }
+            f.bracketed(at, items)
+            return
+        }
+        .Struct { fields, .. } => {
+            for x in fields { items.push(.Field { id: x.id, value: x.value }) }
+            f.bracketed(at, items)
+            return
+        }
+        _ => {}
+    }
+    let n = f.spans.by_id.lookup(id) ?? return
+    if !f.spans.list[n].empty { f.emit(f.t.containing(f.spans.list[n].end - 1)) }
+}
+
+priv fn Formatter.bracketed(mut f: Formatter, open: Option<u64>, items: Vec<Item>) {
+    f.emit(open)
+    f.list(items, f.t.partner(open), false, true)
+}
+
+/// Collects the operands of a chain of operators that bind as tightly, leaving
+/// chains in parentheses whole.
+priv fn Formatter.operands(f: Formatter, e: u64, precedence: u64, mut out: Vec<u64>) {
+    if f.a.exprs[e].kind is .Call { function, args, .. } && infix_precedence(function) == .Some(precedence) && f.parentheses(e).is_empty() {
+        for arg in args { f.operands(arg, precedence, mut out) }
+        return
+    }
+    out.push(e)
+}
+
+/// Writes a chain of operators that bind as tightly, such as `a + b - c`, with a
+/// line for each operand if it is broken. The lines after the first are indented,
+/// except in a chain of `&&` or `||` that is no operand itself, which reads as a
+/// list of conditions.
+priv fn Formatter.chain(mut f: Formatter, e: u64, nested: bool) {
+    f.place_gap()
+    let call = call_of(f.a, e) ?? return
+    let precedence = infix_precedence(call.function) ?? 0
+    let operands: Vec<u64> = []
+    // The parentheses around the chain itself are already written.
+    for arg in call.args { f.operands(arg, precedence, mut operands) }
+    let flush_left = !nested && (call.function == cel.ast.LOGICAL_AND || call.function == cel.ast.LOGICAL_OR)
+    // The first operand is outside the group, since the chain need not break if
+    // that does.
+    f.operand = true
+    f.expr(operands[0])
+    let group = f.out.group()
+    let inner = f.out.indent(if flush_left { "" } else { INDENT })
+    for operand in operands[1..operands.len()] {
+        let op = f.next_token()
+        // A line broken before the operator is broken after it instead.
+        let broken = f.is_broken_before(op)
+        f.emit(.Some(op))
+        f.gap = if broken { .Line } else { .SoftLine }
+        f.operand = true
+        f.expr(operand)
+    }
+    f.out.close(inner)
+    f.out.close(group)
+}
+
+/// Writes `c ? a : b` with each branch on an indented line of its own if it is
+/// broken. A conditional after the `:` goes on in the same way.
+priv fn Formatter.conditional(mut f: Formatter, e: u64) {
+    f.place_gap()
+    let parts: Vec<u64> = []
+    let rest = e
+    loop {
+        let call = call_of(f.a, rest) ?? break
+        if call.function != cel.ast.CONDITIONAL || (rest != e && !f.parentheses(rest).is_empty()) { break }
+        parts.push(call.args[0])
+        parts.push(call.args[1])
+        rest = call.args[2]
+    }
+    parts.push(rest)
+    let group = f.out.group()
+    f.expr(parts[0])
+    let inner = f.out.indent(INDENT)
+    for part in parts[1..parts.len()] {
+        f.gap = .SoftLine
+        f.emit(.Some(f.next_token()))
+        f.expr(part)
+    }
+    f.out.close(inner)
+    f.out.close(group)
+}
+
+/// The call an expression is written as, which for a macro is what it expanded
+/// from, and whether it is a macro. Nothing if it is an operator.
+priv fn Formatter.call_of(f: Formatter, e: u64) -> Option<(Call, bool)> {
+    if f.a.macro_calls.lookup(f.a.exprs[e].id) is .Some(m) && call_of(f.a, m) is .Some(call) { return .Some((call, true)) }
+    let call = call_of(f.a, e)?
+    if operator_text(call.function).is_some() { .None } else { .Some((call, false)) }
+}
+
+/// Writes a call and the calls it is made on. Two or more in a row, as in
+/// `xs.filter(…).map(…)`, are a group with each on an indented line if broken.
+priv fn Formatter.call_chain(mut f: Formatter, e: u64) {
+    let links: Vec<u64> = [e]
+    let first: Option<u64> = .None
+    loop {
+        let (call, _) = f.call_of(links[links.len() - 1]) ?? break
+        first = call.target
+        let target = call.target ?? break
+        if !f.parentheses(target).is_empty() { break }
+        let (next, _) = f.call_of(target) ?? break
+        if next.target.is_none() { break }
+        links.push(target)
+    }
+    if links.len() < 2 {
+        f.call(e, true)
+        return
+    }
+    links.reverse()
+    f.place_gap()
+    let group = f.out.group()
+    if first is .Some(target) { f.expr(target) }
+    let inner = f.out.indent(INDENT)
+    for link in links {
+        f.gap = .SoftBreak
+        f.call(link, false)
+    }
+    f.out.close(inner)
+    f.out.close(group)
+}
+
+/// Writes a call, and what it is made on if `on_target`. The names a macro binds
+/// stay on its line, as in `xs.all(x, …`.
+priv fn Formatter.call(mut f: Formatter, e: u64, on_target: bool) {
+    let (call, is_macro) = f.call_of(e) ?? return
+    if on_target && call.target is .Some(target) { f.expr(target) }
+    let open = f.t.anchor(f.a, f.a.exprs[e].id)
+    if f.t.kind(open) != cel.lex.LPAREN {
+        for arg in call.args { f.expr(arg) }
+        return
+    }
+    f.emit(open)
+    let bound: u64 = 0
+    while is_macro && bound + 1 < call.args.len() && ident_name(f.a, call.args[bound]).is_some() { bound += 1 }
+    for arg in call.args[0..bound] {
+        f.expr(arg)
+        f.emit(.Some(f.next_token()))
+    }
+    let items: Vec<Item> = []
+    for arg in call.args[bound..call.args.len()] { items.push(.Expr(arg)) }
+    // Arguments cannot have a comma after them.
+    f.list(items, f.t.partner(open), bound > 0, false)
+}
+
+priv fn Formatter.item(mut f: Formatter, item: Item) {
+    match item {
+        .Expr(e) => f.expr(e)
+        .Entry { key, value } => {
+            f.expr(key)
+            f.emit(.Some(f.next_token()))
+            f.expr(value)
+        }
+        .Field { id, value } => {
+            f.emit(f.t.anchor(f.a, id))
+            f.expr(value)
+        }
+    }
+}
+
+/// Writes what is between brackets, and the closing one. If it is broken each
+/// item is on an indented line, the first too unless `continuing` a line, and if
+/// `trailing_comma` there is one after the last.
+priv fn Formatter.list(mut f: Formatter, items: Vec<Item>, close: Option<u64>, continuing: bool, trailing_comma: bool) {
+    let group = f.out.group()
+    let inner = f.out.indent(INDENT)
+    for i in 0..items.len() {
+        if i > 0 { f.emit(.Some(f.next_token())) }
+        f.gap = if i == 0 && !continuing { .SoftBreak } else { .SoftLine }
+        f.item(items[i])
+    }
+    if trailing_comma && !items.is_empty() { f.out.text(",", .Broken) }
+    // The comma there may be is left out, but not a comment that follows it.
+    let comma = f.next_token()
+    if f.t.kind(.Some(comma)) == cel.lex.COMMA {
+        f.emit_before(comma)
+        f.next = comma + 1
+        if f.ends_line(comma + 1) {
+            f.flush()
+            f.trailing = .Some(comma + 1)
+            f.next = comma + 2
+        }
+    }
+    f.flush()
+    f.out.close(inner)
+    f.gap = .SoftBreak
+    f.emit(close)
+    f.out.close(group)
+}

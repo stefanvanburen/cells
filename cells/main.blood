@@ -1,0 +1,289 @@
+namespace cells.main
+
+pub const VERSION: str = "0.9.0"
+
+/// The exit codes, which are those of `diff` and `grep`: nothing to report,
+/// something wrong with the input, or a failure to do what was asked.
+priv const OK: u8 = 0
+priv const FINDINGS: u8 = 1
+priv const TROUBLE: u8 = 2
+
+/// Something that keeps a command from doing what was asked.
+priv struct Trouble { message: str }
+
+priv fn trouble(message: str) -> Trouble { Trouble { message: message.clone() } }
+
+priv fn program() -> cells.cli.Program {
+    let names = ""
+    for x in cells.EXTENSIONS { names.push(if names.is_empty() { x.clone() } else { ", $x" }) }
+    let write = cells.cli.Flag { name: "write", kind: .Switch, short: "w", usage: "write result to source file instead of stdout" }
+    cells.cli.Program {
+        root: cells.cli.Command {
+            name: "cells", summary: "A language server for CEL (Common Expression Language)"
+            flags: [
+                cells.cli.Flag { name: "ext", kind: .List, usage: "enable a CEL extension library (repeatable); one of: $names" }
+                cells.cli.Flag { name: "config", kind: .Text, usage: "path to a CEL environment configuration declaring variables and types" }
+                cells.cli.Flag {
+                    name: "descriptor-set", kind: .List
+                    usage: "path to an encoded FileDescriptorSet making its message types resolvable (repeatable)"
+                }
+                cells.cli.Flag { name: "version", kind: .Switch, local: true, usage: "show the version, as the version command does" }
+            ]
+        }
+        commands: [
+            cells.cli.Command { name: "serve", summary: "Start the CEL language server (communicates over stdin/stdout)" }
+            cells.cli.Command {
+                name: "format", summary: "Format CEL source files", usage: "cells format [--write] [--diff] [file...]"
+                flags: [write.clone(), cells.cli.Flag { name: "diff", kind: .Switch, short: "d", usage: "display diffs instead of rewriting files" }]
+            }
+            cells.cli.Command {
+                name: "check", summary: "Check CEL source files for parse and type errors", usage: "cells check <file|-> [file...]"
+            }
+            cells.cli.Command {
+                name: "hover", summary: "Show documentation for the element at the given position"
+                usage: "cells hover <file>:<line>:<col>"
+            }
+            cells.cli.Command {
+                name: "references", summary: "List all references to the element at the given position"
+                usage: "cells references <file>:<line>:<col>"
+            }
+            cells.cli.Command {
+                name: "definition", summary: "Show where the name at the given position was declared"
+                usage: "cells definition <file>:<line>:<col>"
+            }
+            cells.cli.Command {
+                name: "rename", summary: "Rename the identifier at the given position"
+                usage: "cells rename --new-name=<name> [--write] <file>:<line>:<col>"
+                flags: [cells.cli.Flag { name: "new-name", kind: .Text, required: true, usage: "new name for the identifier" }, write]
+            }
+            cells.cli.Command { name: "version", summary: "Show the version" }
+        ]
+    }
+}
+
+/// Reads the options that every command shares. What is wrong with them is
+/// reported once, rather than for each file.
+priv fn options(i: cells.cli.Invocation) -> cells.Options needs { std.sys.Fs } fails { Trouble } {
+    let o = cells.Options { config_path: i.text("config"), extensions: i.list("ext"), descriptor_sets: i.list("descriptor-set") }
+    for x in o.extensions {
+        if !cells.is_extension(x) { fail trouble(cells.unknown_extension(x).message) }
+    }
+    if !o.config_path.is_empty() {
+        cells.read_config(o.config_path) catch { cells.Unusable { message } => fail trouble("--config: $message") }
+    }
+    o
+}
+
+/// Builds the environment for a file, which without `--config` is that of the
+/// nearest configuration above it.
+priv fn environment(o: cells.Options, file: str) -> cells.Environment needs { std.sys.Fs, std.sys.Env } fails { Trouble } {
+    let own = o.clone()
+    if own.config_path.is_empty() { own.config_path = cells.find_config(if file == "-" { "." } else { cells.directory_of(file) }) }
+    cells.load(own) catch { cells.Unusable { message } => fail trouble(message) }
+}
+
+priv fn read_file(path: str) -> cells.Content needs { std.sys.Fs } fails { Trouble } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail trouble(cells.io_text("open", path, kind)) }
+    cells.Content.read(bytes)
+}
+
+/// Reads a file, or stdin if it is named `-`.
+priv fn read_input(file: str) -> cells.Content needs { std.sys.Fs, std.sys.Stdio } fails { Trouble } {
+    if file != "-" { return read_file(file)? }
+    let bytes = std.sys.Stdio.read_all_bytes(1 << 32) catch { std.sys.IoError { kind, .. } => fail trouble(cells.io_text("read", "/dev/stdin", kind)) }
+    cells.Content.read(bytes.view_of())
+}
+
+priv fn print(bytes: [u8]) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out_or_broken_pipe(bytes) catch { _ => false } }
+
+priv fn print_text(text: str) needs { std.sys.Stdio } { print(std.bytes.of_str(text)) }
+
+/// What there is to report about a file, a line each. Hints are not about
+/// anything wrong, so they are left out.
+priv fn report(name: str, list: Vec<cells.Diagnostic>) -> str {
+    let out = ""
+    for d in list {
+        if d.severity == .Hint { continue }
+        let severity = if d.severity == .Error { "error" } else { "warning" }
+        out.push("$name:${d.range.start.line + 1}:${d.range.start.character + 1}: $severity: ${d.message}\n")
+    }
+    out
+}
+
+priv fn check_inputs(command: str, args: Vec<str>) fails { Trouble } {
+    if args.count({ a => a == "-" }) > 1 { fail trouble("$command: stdin (-) can be named only once") }
+}
+
+/// Replaces the content of a file. A symbolic link stays, and it is the file it
+/// leads to that is replaced.
+priv fn replace_file(path: str, content: [u8]) needs { std.sys.Fs } fails { Trouble } {
+    let target = std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => fail trouble(cells.io_text("lstat", path, kind)) }
+    std.sys.Fs.write(target, content.to_vec()) catch { std.sys.IoError { kind, .. } => fail trouble(cells.io_text("open", target, kind)) }
+}
+
+/// Formats one input and gives the exit code for it.
+priv fn format_file(mut p: cel.syntax.Parser, o: cells.Options, file: str, write: bool, diff: bool) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Trouble } {
+    let name = if file == "-" { "<stdin>" } else { file.clone() }
+    let content = read_input(file)?
+    let e = environment(o, file)?
+    let d = cells.Document.read(mut p, e.env, content.text)
+    let formatted = cells.format(d) ?? {
+        let catalog = cells.Catalog.new()
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str(report(name, cells.syntax_errors(d, mut catalog)))) catch { _ => {} }
+        return FINDINGS
+    }
+    let code = OK
+    let is_changed = formatted != content.text
+    if diff && is_changed {
+        print(content.restore("--- $name\n+++ $name\n${cells.unified_diff(content.text, formatted)}"))
+        code = FINDINGS
+    }
+    if write && is_changed { replace_file(file, content.restore(formatted))? }
+    if !diff && !write { print(content.restore(formatted)) }
+    code
+}
+
+priv fn format(mut p: cel.syntax.Parser, i: cells.cli.Invocation) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Trouble } {
+    let o = options(i)?
+    let files = i.args.clone()
+    if files.is_empty() { files.push("-") }
+    check_inputs("format", files)?
+    if i.has("write") && files.contains("-") { fail trouble("format: cannot use --write with stdin") }
+    let code = OK
+    for file in files {
+        let own = format_file(mut p, o, file, i.has("write"), i.has("diff")) catch { Trouble { message } => complain(file, message) }
+        code = std.num.max(code, own)
+    }
+    code
+}
+
+/// Reports a failure that concerns one file only.
+priv fn complain(file: str, message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${if file == "-" { "<stdin>" } else { file.clone() }}: $message")
+    TROUBLE
+}
+
+priv fn check_file(mut p: cel.syntax.Parser, mut catalog: cells.Catalog, o: cells.Options, file: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Trouble } {
+    let content = read_input(file)?
+    let e = environment(o, file)?
+    let d = cells.Document.read(mut p, e.env, content.text)
+    let text = report(if file == "-" { "<stdin>" } else { file }, cells.diagnose(d, e, mut catalog))
+    print_text(text)
+    if text.is_empty() { OK } else { FINDINGS }
+}
+
+priv fn check(mut p: cel.syntax.Parser, i: cells.cli.Invocation) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Trouble } {
+    let o = options(i)?
+    if i.args.is_empty() { fail trouble("check: no files specified") }
+    check_inputs("check", i.args)?
+    let catalog = cells.Catalog.new()
+    let code = OK
+    for file in i.args {
+        let own = check_file(mut p, mut catalog, o, file) catch { Trouble { message } => complain(file, message) }
+        code = std.num.max(code, own)
+    }
+    code
+}
+
+/// Reads a decimal number, and says what is wrong in the words of Go.
+priv fn read_number(text: str, what: str, argument: str) -> i64 fails { Trouble } {
+    let why = "invalid $what number in ${cel.quote.quote(argument)}: strconv.Atoi: parsing ${cel.quote.quote(text)}: "
+    let digits = if text.starts_with("-") || text.starts_with("+") { text[1..text.len()].clone() } else { text.clone() }
+    if digits.is_empty() || std.bytes.of_str(digits).any({ b => b < '0' || b > '9' }) { fail trouble("${why}invalid syntax") }
+    let n = std.text.parse_u64(digits) catch { _ => fail trouble("${why}value out of range") }
+    if n > 9223372036854775807 { fail trouble("${why}value out of range") }
+    if text.starts_with("-") { 0 - n.to_i64() } else { n.to_i64() }
+}
+
+/// Reads an argument such as `a.cel:1:2`, whose numbers start at 1.
+priv fn read_position(argument: str) -> (str, cells.Position) fails { Trouble } {
+    let quoted = cel.quote.quote(argument)
+    let last = argument.rfind(":") ?? fail trouble("invalid position $quoted: expected file:line:col")
+    let first = argument[0..last].rfind(":") ?? fail trouble("invalid position $quoted: expected file:line:col")
+    let line = read_number(argument[first + 1..last].clone(), "line", argument)?
+    let column = read_number(argument[last + 1..argument.len()].clone(), "column", argument)?
+    if line < 1 || column < 1 { fail trouble("line and column must be >= 1 in $quoted") }
+    (argument[0..first].clone(), cells.Position { line: (line - 1).to_u64(), character: (column - 1).to_u64() })
+}
+
+/// Does what is asked at one position of a file.
+priv fn query(mut p: cel.syntax.Parser, i: cells.cli.Invocation) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Trouble } {
+    let o = options(i)?
+    let command = i.command.clone()
+    if i.args.len() != 1 { fail trouble("$command: expected one argument of the form file:line:col") }
+    let (file, at) = read_position(i.args[0])?
+    let content = read_file(file) catch { Trouble { message } => fail trouble("reading $file: $message") }
+    let e = environment(o, file) catch { Trouble { message } => fail trouble("$command: $message") }
+    let d = cells.Document.read(mut p, e.env, content.text)
+    match command {
+        "hover" => {
+            if cells.hover(mut p, d, e, at) is .Some((text, _)) { print_text("$text\n") }
+        }
+        "references" => {
+            for r in cells.references(d, e.env, at) { print_text("$file:${r.start.line + 1}:${r.start.character + 1}\n") }
+        }
+        "definition" => {
+            if cells.definition(d, e, at) is .Some(place) {
+                let path = if place.path.is_empty() { file.clone() } else { place.path.clone() }
+                print_text("$path:${place.range.start.line + 1}:${place.range.start.character + 1}\n")
+            }
+        }
+        _ => {
+            let to = i.text("new-name")
+            let ranges = cells.rename(mut p, d, e.env, at, to) catch { cells.Refused { message } => fail trouble("rename: $message") }
+            let pieces: Vec<(u64, u64)> = []
+            for r in ranges { pieces.push((cells.offset_of(d.text, r.start), cells.offset_of(d.text, r.end))) }
+            let result = content.restore(cells.replaced(d.text, pieces, to))
+            if i.has("write") { replace_file(file, result)? } else { print(result) }
+        }
+    }
+}
+
+priv fn run(i: cells.cli.Invocation, program: cells.cli.Program) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Trouble } {
+    let p = cel.syntax.Parser.new()
+    match i.command {
+        "format" => return format(mut p, i)?
+        "check" => return check(mut p, i)?
+        "serve" => {
+            let o = options(i)?
+            return cells.server.serve(o) catch { cells.Unusable { message } => fail trouble(message) }
+        }
+        "version" => print_text("cells $VERSION\n")
+        "" => {
+            if !i.has("version") {
+                std.sys.Stdio.eprintln(program.help(""))
+                fail trouble("subcommand required")
+            }
+            print_text("cells $VERSION\n")
+        }
+        _ => query(mut p, i)?
+    }
+    OK
+}
+
+/// Runs the program with its arguments, and gives the exit code.
+pub fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let program = program()
+    let i = program.parse(args) catch {
+        cells.cli.Help { command } => {
+            print_text(program.help(command))
+            return OK
+        }
+        cells.cli.Misused { message } => {
+            std.sys.Stdio.eprintln("error: $message")
+            return TROUBLE
+        }
+    }
+    run(i, program) catch {
+        Trouble { message } => {
+            std.sys.Stdio.eprintln("error: $message")
+            TROUBLE
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { start(std.os.args()) }
+}

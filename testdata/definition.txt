@@ -1,0 +1,103 @@
+# Where a macro binds a name.
+$ serve
+> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"initializationOptions":{"extensions":["strings","math","lists","optional","bindings","sets","encoders","comprehensions","regex","network","protos"]}}}
+< {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"completionProvider":{"triggerCharacters":["."],"completionItem":{"labelDetailsSupport":true}},"signatureHelpProvider":{"triggerCharacters":["(",","]},"definitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix"]},"documentFormattingProvider":true,"documentRangeFormattingProvider":{"rangesSupport":true},"renameProvider":{"prepareProvider":true},"foldingRangeProvider":true,"selectionRangeProvider":true,"linkedEditingRangeProvider":true,"semanticTokensProvider":{"legend":{"tokenTypes":["namespace","type","enumMember","variable","property","function","method","macro","keyword","comment","string","number","operator"],"tokenModifiers":["declaration","defaultLibrary"]},"full":true},"inlayHintProvider":true,"workspace":{"textDocumentContent":{"schemes":["cells-proto"]}}},"serverInfo":{"name":"cells","version":"0.9.0"}}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/all_loop_var.cel","languageId":"cel","version":1,"text":"[1, 2, 3].all(x, x > 0)\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/all_loop_var.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/all_loop_var.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":2,"result":null}
+> {"jsonrpc":"2.0","id":16,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/all_loop_var.cel"},"position":{"line":0,"character":14}}}
+< {"jsonrpc":"2.0","id":16,"result":[{"uri":"file:///references/all_loop_var.cel","range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}}}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/ascii_near_emoji.cel","languageId":"cel","version":1,"text":"x + \"🎉\" + x"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/ascii_near_emoji.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":11},"end":{"line":0,"character":12}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"}]}}
+> {"jsonrpc":"2.0","id":27,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/ascii_near_emoji.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":27,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/builtin_function.cel","languageId":"cel","version":1,"text":"size('hello')\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/builtin_function.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":40,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/builtin_function.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":40,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/different_identifier.cel","languageId":"cel","version":1,"text":"a + b + a\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/different_identifier.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'a'"},{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"severity":2,"source":"cells","message":"undeclared reference to 'b'"},{"range":{"start":{"line":0,"character":8},"end":{"line":0,"character":9}},"severity":2,"source":"cells","message":"undeclared reference to 'a'"}]}}
+> {"jsonrpc":"2.0","id":55,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/different_identifier.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":55,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/empty.cel","languageId":"cel","version":1,"text":"\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/empty.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":66,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/empty.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":66,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/exists_loop_var.cel","languageId":"cel","version":1,"text":"[1, 2, 3].exists(x, x == 2)\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/exists_loop_var.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":68,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/exists_loop_var.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":68,"result":null}
+> {"jsonrpc":"2.0","id":85,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/exists_loop_var.cel"},"position":{"line":0,"character":17}}}
+< {"jsonrpc":"2.0","id":85,"result":[{"uri":"file:///references/exists_loop_var.cel","range":{"start":{"line":0,"character":17},"end":{"line":0,"character":18}}}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/filter_loop_var.cel","languageId":"cel","version":1,"text":"[1, 2, 3].filter(n, n > 1)\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/filter_loop_var.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":97,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/filter_loop_var.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":97,"result":null}
+> {"jsonrpc":"2.0","id":114,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/filter_loop_var.cel"},"position":{"line":0,"character":17}}}
+< {"jsonrpc":"2.0","id":114,"result":[{"uri":"file:///references/filter_loop_var.cel","range":{"start":{"line":0,"character":17},"end":{"line":0,"character":18}}}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/map_loop_var.cel","languageId":"cel","version":1,"text":"[1, 2, 3].map(x, x * 2)\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/map_loop_var.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":125,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/map_loop_var.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":125,"result":null}
+> {"jsonrpc":"2.0","id":139,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/map_loop_var.cel"},"position":{"line":0,"character":14}}}
+< {"jsonrpc":"2.0","id":139,"result":[{"uri":"file:///references/map_loop_var.cel","range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}}}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/mixed_variables.cel","languageId":"cel","version":1,"text":"x + y + z + x + y\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/mixed_variables.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"severity":2,"source":"cells","message":"undeclared reference to 'y'"},{"range":{"start":{"line":0,"character":8},"end":{"line":0,"character":9}},"severity":2,"source":"cells","message":"undeclared reference to 'z'"},{"range":{"start":{"line":0,"character":12},"end":{"line":0,"character":13}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":16},"end":{"line":0,"character":17}},"severity":2,"source":"cells","message":"undeclared reference to 'y'"}]}}
+> {"jsonrpc":"2.0","id":150,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/mixed_variables.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":150,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/multibyte_before_ident.cel","languageId":"cel","version":1,"text":"'éé' + xy + xy\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/multibyte_before_ident.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":7},"end":{"line":0,"character":9}},"severity":2,"source":"cells","message":"undeclared reference to 'xy'"},{"range":{"start":{"line":0,"character":12},"end":{"line":0,"character":14}},"severity":2,"source":"cells","message":"undeclared reference to 'xy'"}]}}
+> {"jsonrpc":"2.0","id":169,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/multibyte_before_ident.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":169,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/multiple_scopes.cel","languageId":"cel","version":1,"text":"[1, 2].map(x, x) + [3, 4].map(x, x)\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/multiple_scopes.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":185,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/multiple_scopes.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":185,"result":null}
+> {"jsonrpc":"2.0","id":196,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/multiple_scopes.cel"},"position":{"line":0,"character":11}}}
+< {"jsonrpc":"2.0","id":196,"result":[{"uri":"file:///references/multiple_scopes.cel","range":{"start":{"line":0,"character":11},"end":{"line":0,"character":12}}}]}
+> {"jsonrpc":"2.0","id":215,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/multiple_scopes.cel"},"position":{"line":0,"character":30}}}
+< {"jsonrpc":"2.0","id":215,"result":[{"uri":"file:///references/multiple_scopes.cel","range":{"start":{"line":0,"character":30},"end":{"line":0,"character":31}}}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/nested_comprehensions.cel","languageId":"cel","version":1,"text":"[[1, 2], [3, 4]].map(row, row.map(x, x * 2))\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/nested_comprehensions.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":222,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/nested_comprehensions.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":222,"result":null}
+> {"jsonrpc":"2.0","id":243,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/nested_comprehensions.cel"},"position":{"line":0,"character":21}}}
+< {"jsonrpc":"2.0","id":243,"result":[{"uri":"file:///references/nested_comprehensions.cel","range":{"start":{"line":0,"character":21},"end":{"line":0,"character":24}}}]}
+> {"jsonrpc":"2.0","id":256,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/nested_comprehensions.cel"},"position":{"line":0,"character":34}}}
+< {"jsonrpc":"2.0","id":256,"result":[{"uri":"file:///references/nested_comprehensions.cel","range":{"start":{"line":0,"character":34},"end":{"line":0,"character":35}}}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/rtl_text.cel","languageId":"cel","version":1,"text":"x + \"مرحبا\" + x\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/rtl_text.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"}]}}
+> {"jsonrpc":"2.0","id":268,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/rtl_text.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":268,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/shadowed_loop_var.cel","languageId":"cel","version":1,"text":"[[1]].map(x, x.map(x, x))\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/shadowed_loop_var.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":285,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/shadowed_loop_var.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":285,"result":null}
+> {"jsonrpc":"2.0","id":295,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/shadowed_loop_var.cel"},"position":{"line":0,"character":10}}}
+< {"jsonrpc":"2.0","id":295,"result":[{"uri":"file:///references/shadowed_loop_var.cel","range":{"start":{"line":0,"character":10},"end":{"line":0,"character":11}}}]}
+> {"jsonrpc":"2.0","id":304,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/shadowed_loop_var.cel"},"position":{"line":0,"character":19}}}
+< {"jsonrpc":"2.0","id":304,"result":[{"uri":"file:///references/shadowed_loop_var.cel","range":{"start":{"line":0,"character":19},"end":{"line":0,"character":20}}}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/single_char.cel","languageId":"cel","version":1,"text":"x + x\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/single_char.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"}]}}
+> {"jsonrpc":"2.0","id":312,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/single_char.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":312,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/top_level_multiple.cel","languageId":"cel","version":1,"text":"a > b && a < 10\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/top_level_multiple.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'a'"},{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"severity":2,"source":"cells","message":"undeclared reference to 'b'"},{"range":{"start":{"line":0,"character":9},"end":{"line":0,"character":10}},"severity":2,"source":"cells","message":"undeclared reference to 'a'"}]}}
+> {"jsonrpc":"2.0","id":319,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/top_level_multiple.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":319,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/top_level_simple.cel","languageId":"cel","version":1,"text":"x + x + x\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/top_level_simple.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":8},"end":{"line":0,"character":9}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"}]}}
+> {"jsonrpc":"2.0","id":336,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/top_level_simple.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":336,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/underscore_var.cel","languageId":"cel","version":1,"text":"item_count + item_count\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/underscore_var.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":10}},"severity":2,"source":"cells","message":"undeclared reference to 'item_count'"},{"range":{"start":{"line":0,"character":13},"end":{"line":0,"character":23}},"severity":2,"source":"cells","message":"undeclared reference to 'item_count'"}]}}
+> {"jsonrpc":"2.0","id":347,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/underscore_var.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":347,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///references/unicode_string.cel","languageId":"cel","version":1,"text":"x + \"こんにちは\" + x\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///references/unicode_string.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"}]}}
+> {"jsonrpc":"2.0","id":372,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///references/unicode_string.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":372,"result":null}
+> {"jsonrpc":"2.0","id":389,"method":"shutdown"}
+< {"jsonrpc":"2.0","id":389,"result":null}
+> {"jsonrpc":"2.0","method":"exit"}

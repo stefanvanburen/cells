@@ -1,3 +1,0 @@
-// Leading comment
-[1, 2, 3].map(x, x * 2).filter(x, x > 2) // inline comment
-// Trailing comment

@@ -1,0 +1,259 @@
+namespace cells
+
+/// The types of semantic tokens, by the number each is sent as.
+pub const TOKEN_TYPES: [str; 13] = [
+    "namespace", "type", "enumMember", "variable", "property", "function", "method", "macro", "keyword", "comment"
+    "string", "number", "operator"
+]
+
+pub const TOKEN_MODIFIERS: [str; 2] = ["declaration", "defaultLibrary"]
+
+priv const NAMESPACE: u64 = 0
+priv const TYPE: u64 = 1
+priv const ENUM_MEMBER: u64 = 2
+priv const VARIABLE: u64 = 3
+priv const PROPERTY: u64 = 4
+priv const FUNCTION: u64 = 5
+priv const METHOD: u64 = 6
+priv const MACRO: u64 = 7
+priv const KEYWORD: u64 = 8
+priv const COMMENT: u64 = 9
+priv const TEXT: u64 = 10
+priv const NUMBER: u64 = 11
+priv const OPERATOR: u64 = 12
+
+/// The bits of the modifiers.
+priv const DECLARATION: u64 = 1
+priv const DEFAULT_LIBRARY: u64 = 2
+
+priv const STANDARD_TYPES: [str; 12] = [
+    "bool", "bytes", "double", "google.protobuf.Duration", "int", "list", "map", "null_type", "string"
+    "google.protobuf.Timestamp", "type", "uint"
+]
+
+/// Works out what the names in an expression are. The parser records each part
+/// of it at a token, and the names are next to those.
+priv struct Classifier {
+    t: Tokens
+    a: cel.ast.Ast
+    /// The type and modifiers of each name, by token.
+    classes: Map<u64, (u64, u64)>
+    /// The question marks of conditionals and the brackets of indexes, rather
+    /// than those of optional syntax and lists.
+    conditionals: Set<u64>
+    indexes: Set<u64>
+}
+
+/// Classifies a name, unless it already is.
+priv fn Classifier.set(mut c: Classifier, token: Option<u64>, class: (u64, u64)) {
+    if c.t.is_name(token) && token is .Some(i) && !c.classes.contains(i) { c.classes.insert(i, class) }
+}
+
+/// Classifies the last part of a dotted name and those before it, as far as they
+/// are written, since a container can stand for some.
+priv fn Classifier.set_qualified(mut c: Classifier, token: Option<u64>, name: str, class: (u64, u64)) {
+    c.set(token, class)
+    let bare = if name.starts_with(".") { name[1..name.len()].clone() } else { name.clone() }
+    let i = token
+    for _ in 0..bare.count(".") {
+        let dot = c.t.before(i)
+        i = c.t.before(dot)
+        if c.t.kind(dot) != cel.lex.DOT || !c.t.is_name(i) { return }
+        c.set(i, (NAMESPACE, 0))
+    }
+}
+
+/// Classifies the name before the parenthesis of a call. That may be the call of
+/// a macro, where what it expands to is placed too, so the name has to match.
+priv fn Classifier.set_called(mut c: Classifier, id: i64, name: str, class: (u64, u64)) {
+    let open = c.t.anchor(c.a, id)
+    if c.t.kind(open) != cel.lex.LPAREN { return }
+    let i = c.t.before(open) ?? return
+    let parts = name.split(".")
+    if c.t.is_name(.Some(i)) && c.t.text_of(i) == parts[parts.len() - 1] { c.set_qualified(.Some(i), name, class) }
+}
+
+/// The class of a name the environment knows as a type or an enum value.
+priv fn known_class(env: cel.env.Env, name: str) -> Option<(u64, u64)> {
+    let bare = if name.starts_with(".") { name[1..name.len()].clone() } else { name.clone() }
+    if env.find_type(bare).is_some() {
+        return .Some((TYPE, if STANDARD_TYPES.any({ s => s == name }) { DEFAULT_LIBRARY } else { 0 }))
+    }
+    if env.schema.enum_values.contains(bare) { .Some((ENUM_MEMBER, 0)) } else { .None }
+}
+
+priv fn function_class(e: Environment, name: str, member: bool) -> (u64, u64) {
+    let modifiers = if e.standard.contains(name) { DEFAULT_LIBRARY } else { 0 }
+    (if is_conversion(name) { TYPE } else if member { METHOD } else { FUNCTION }, modifiers)
+}
+
+/// The dotted name an expression spells, unless it starts from a bound one.
+priv fn free_name(a: cel.ast.Ast, e: u64, scope: Vec<str>) -> Option<str> {
+    let name = qualified_name(a, e)?
+    let parts = name.split(".")
+    let root = if parts[0].is_empty() && parts.len() > 1 { parts[1].clone() } else { parts[0].clone() }
+    if scope.contains(root) { .None } else { .Some(name) }
+}
+
+priv fn Classifier.walk(mut c: Classifier, e: Environment, x: u64, scope: Vec<str>) {
+    let id = c.a.exprs[x].id
+    let at = c.t.anchor(c.a, id)
+    match c.a.exprs[x].kind.clone() {
+        .Unspecified | .Literal(_) => {}
+        .Ident(name) => {
+            let class: (u64, u64) = (VARIABLE, 0)
+            if !scope.contains(name) && known_class(e.env, name) is .Some(known) { class = known }
+            c.set(at, class)
+        }
+        .Select { operand, test_only, .. } => {
+            // As in the checker, the longest name there is goes before fields.
+            if !test_only && free_name(c.a, x, scope) is .Some(name) && known_class(e.env, name) is .Some(class) {
+                if c.t.kind(at) == cel.lex.DOT { c.set_qualified(c.t.after(at), name, class) }
+                return
+            }
+            c.walk(e, operand, scope)
+            // What `has` expands to is placed at the macro instead.
+            if c.t.kind(at) == cel.lex.DOT { c.set(c.t.after(at), (PROPERTY, 0)) }
+        }
+        .Call { target, function, args } => {
+            if target is .Some(on) {
+                let full = if free_name(c.a, on, scope) is .Some(space) { "$space.$function" } else { "" }
+                if e.env.functions.contains(full) {
+                    c.set_called(id, full, function_class(e, full, false))
+                    for arg in args { c.walk(e, arg, scope) }
+                    return
+                }
+                c.walk(e, on, scope)
+            }
+            if at is .Some(i) && function == cel.ast.CONDITIONAL { c.conditionals.insert(i) }
+            if at is .Some(i) && (function == cel.ast.INDEX || function == cel.ast.OPT_INDEX) { c.indexes.insert(i) }
+            if function == cel.ast.OPT_SELECT {
+                // The field is a literal, placed at its name.
+                if args.len() == 2 {
+                    c.walk(e, args[0], scope)
+                    c.set(c.t.anchor(c.a, c.a.exprs[args[1]].id), (PROPERTY, 0))
+                }
+                return
+            }
+            if operator_symbol(function).is_none() { c.set_called(id, function, function_class(e, function, target.is_some())) }
+            for arg in args { c.walk(e, arg, scope) }
+        }
+        .Struct { type_name, fields } => {
+            if c.t.kind(at) == cel.lex.LBRACE { c.set_qualified(c.t.before(at), type_name, (TYPE, 0)) }
+            for f in fields {
+                let colon = c.t.anchor(c.a, f.id)
+                if c.t.kind(colon) == cel.lex.COLON { c.set(c.t.before(colon), (PROPERTY, 0)) }
+                c.walk(e, f.value, scope)
+            }
+        }
+        .Fold(f) => {
+            c.walk(e, f.range, scope)
+            c.walk(e, f.init, scope)
+            for decl in declarations(c.a, x) { c.set(c.t.anchor(c.a, c.a.exprs[decl].id), (VARIABLE, DECLARATION)) }
+            let inner = scope.clone()
+            for name in [f.var, f.accu, f.var2] {
+                if !name.is_empty() { inner.push(name.clone()) }
+            }
+            for part in [f.condition, f.step, f.result] { c.walk(e, part, inner) }
+        }
+        _ => {
+            for part in cel.ast.parts(c.a, x) { c.walk(e, part, scope) }
+        }
+    }
+}
+
+/// Classifies the names of macros and whatever else expansion leaves out, such as
+/// the argument of `has` and the `cel` of `cel.bind`.
+priv fn Classifier.walk_macros(mut c: Classifier, e: Environment) {
+    let ids = c.a.macro_calls.keys()
+    ids.sort()
+    for id in ids {
+        let m = c.a.macro_calls.lookup(id) ?? continue
+        let call = call_of(c.a, m) ?? continue
+        c.set_called(id, call.function, (MACRO, 0))
+        if call.target is .Some(target) {
+            // One that the expansion kept is classified by now.
+            if ident_name(c.a, target).is_some() {
+                c.set(c.t.anchor(c.a, c.a.exprs[target].id), (NAMESPACE, 0))
+            } else {
+                c.walk(e, target, [])
+            }
+        }
+        for arg in call.args { c.walk(e, arg, []) }
+    }
+}
+
+/// Writes tokens the way the protocol has them: five numbers each, the first two
+/// being how many lines and columns it is after the one before.
+priv struct Encoder {
+    text: str
+    out: Vec<u64> = []
+    offset: u64 = 0
+    at: Position = Position {}
+    last: Position = Position {}
+}
+
+/// Adds a token, or one for each line of it.
+priv fn Encoder.add(mut n: Encoder, token: Token, class: (u64, u64)) {
+    let start = token.start
+    while start < token.end {
+        let stop = std.num.min(n.text.find_from("\n", start) ?? token.end, token.end)
+        let end = if stop > start && n.text.byte(stop - 1) == '\r' { stop - 1 } else { stop }
+        if end > start {
+            let more = position_at(n.text[n.offset..start], start - n.offset)
+            n.at = Position { line: n.at.line + more.line, character: if more.line > 0 { more.character } else { n.at.character + more.character } }
+            n.offset = start
+            let column = if n.at.line == n.last.line { n.at.character - n.last.character } else { n.at.character }
+            for x in [n.at.line - n.last.line, column, position_at(n.text[start..end], end - start).character, class.0, class.1] { n.out.push(x) }
+            n.last = n.at
+        }
+        start = stop + 1
+    }
+}
+
+/// The semantic tokens of a document. One that does not parse has those that can
+/// be told without that.
+pub fn semantic_tokens(d: Document, e: Environment) -> Vec<u64> {
+    let c = Classifier { t: d.tokens.clone(), a: cel.ast.Ast.new(), classes: Map.new(), conditionals: Set.new(), indexes: Set.new() }
+    if d.ast is .Some(a) {
+        c.a = a.clone()
+        c.walk(e, c.a.root, [])
+        c.walk_macros(e)
+    }
+    let n = Encoder { text: d.text.clone() }
+    // Whether each open bracket is that of an index, and how many were open at
+    // each question mark that still has its colon to come.
+    let brackets: Vec<bool> = []
+    let depths: Vec<u64> = []
+    for i in 0..c.t.list.len() {
+        let x = c.t.list[i]
+        let k = x.kind
+        let is_operator = (k >= cel.lex.EQUALS && k <= cel.lex.LOGICAL_OR) || k == cel.lex.MINUS || k == cel.lex.EXCLAM || (k >= cel.lex.PLUS && k <= cel.lex.PERCENT)
+        if k == cel.lex.COMMENT {
+            n.add(x, (COMMENT, 0))
+        } else if k == cel.lex.STRING || k == cel.lex.BYTES {
+            n.add(x, (TEXT, 0))
+        } else if k >= cel.lex.NUM_FLOAT && k <= cel.lex.NUM_UINT {
+            n.add(x, (NUMBER, 0))
+        } else if k >= cel.lex.CEL_TRUE && k <= cel.lex.NUL {
+            n.add(x, (KEYWORD, 0))
+        } else if is_operator {
+            n.add(x, (OPERATOR, 0))
+        } else if k == cel.lex.QUESTIONMARK && c.conditionals.contains(i) {
+            n.add(x, (OPERATOR, 0))
+            depths.push(brackets.len())
+        } else if k == cel.lex.COLON && !depths.is_empty() && depths[depths.len() - 1] == brackets.len() {
+            n.add(x, (OPERATOR, 0))
+            let _ = depths.try_pop()
+        } else if is_opening(k) {
+            let is_index = k == cel.lex.LBRACKET && c.indexes.contains(i)
+            if is_index { n.add(x, (OPERATOR, 0)) }
+            brackets.push(is_index)
+        } else if is_closing(k) {
+            if brackets.try_pop() == .Some(true) && k == cel.lex.RBRACKET { n.add(x, (OPERATOR, 0)) }
+        } else if c.classes.lookup(i) is .Some(class) {
+            n.add(x, class)
+        }
+    }
+    n.out
+}

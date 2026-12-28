@@ -1,0 +1,231 @@
+namespace cells
+
+/// Calls `visit` with every expression from `e` down, each before its parts.
+pub fn each_expr(a: cel.ast.Ast, e: u64, visit: u64 -> ()) {
+    let todo: Vec<u64> = [e]
+    while todo.try_pop() is .Some(x) {
+        visit(x)
+        let parts = cel.ast.parts(a, x)
+        parts.reverse()
+        todo.append_move(move parts)
+    }
+}
+
+/// The expression with an id, if it is `e` or part of it.
+pub fn find_expr(a: cel.ast.Ast, e: u64, id: i64) -> Option<u64> {
+    let found: Option<u64> = .None
+    each_expr(a, e) { x => if found.is_none() && a.exprs[x].id == id { found = .Some(x) } }
+    found
+}
+
+pub fn ident_name(a: cel.ast.Ast, e: u64) -> Option<str> {
+    if a.exprs[e].kind is .Ident(name) { .Some(name.clone()) } else { .None }
+}
+
+/// The dotted name an expression spells, if it is a name or selections from one.
+pub fn qualified_name(a: cel.ast.Ast, e: u64) -> Option<str> {
+    match a.exprs[e].kind {
+        .Ident(name) => .Some(name.clone())
+        .Select { operand, field, test_only } if !test_only => .Some("${qualified_name(a, operand)?}.$field")
+        _ => .None
+    }
+}
+
+/// The id of the name that selections such as `a.b.c` start from.
+pub fn root_id(a: cel.ast.Ast, e: u64) -> Option<i64> {
+    match a.exprs[e].kind {
+        .Ident(_) => .Some(a.exprs[e].id)
+        .Select { operand, .. } => root_id(a, operand)
+        _ => .None
+    }
+}
+
+/// A call as it is written.
+pub struct Call {
+    pub target: Option<u64>
+    pub function: str
+    pub args: Vec<u64>
+}
+
+pub fn call_of(a: cel.ast.Ast, e: u64) -> Option<Call> {
+    if a.exprs[e].kind is .Call { target, function, args } {
+        .Some(Call { target, function: function.clone(), args: args.clone() })
+    } else {
+        .None
+    }
+}
+
+/// The call that the macro whose expansion has a comprehension was written as.
+///
+/// Most macros expand to the comprehension that binds their names, and the call
+/// is recorded for it. `optMap` and `optFlatMap` have theirs further inside, but
+/// all of an expansion is placed where the macro is, and no other macro is.
+pub fn macro_call_of(a: cel.ast.Ast, id: i64) -> Option<Call> {
+    if a.macro_calls.lookup(id) is .Some(e) { return call_of(a, e) }
+    let at = a.ranges.lookup(id)?
+    for (other, e) in a.macro_calls.entries() {
+        if a.ranges.lookup(other) == .Some(at) { return call_of(a, e) }
+    }
+    .None
+}
+
+/// The names that a macro binds, where they are written: the `x` of
+/// `[1, 2].map(x, x * 2)`, or the `k` and `v` of `m.all(k, v, v > 0)`. The
+/// expansion has no place for them, but the call it was written as does.
+pub fn declarations(a: cel.ast.Ast, e: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if a.exprs[e].kind is .Fold(f) {
+        let call = macro_call_of(a, a.exprs[e].id) ?? return out
+        let declared: u64 = if f.var2.is_empty() { 1 } else { 2 }
+        for arg in call.args[0..std.num.min(declared, call.args.len())] {
+            let name = ident_name(a, arg) ?? continue
+            if name == f.var || name == f.var2 || name == f.accu { out.push(arg) }
+        }
+    }
+    out
+}
+
+/// Names a comprehension binds, on top of those of another scope.
+priv struct Scope {
+    parent: u64
+    binder: i64
+    names: Vec<str>
+}
+
+/// Which names are bound where, by comprehensions. Scope 0 has none.
+pub struct Scopes {
+    scopes: Vec<Scope>
+    /// Every identifier, in order, and the scope it is in.
+    idents: Vec<(u64, u64)> = []
+}
+
+priv fn Scopes.enter(mut s: Scopes, parent: u64, binder: i64, names: Vec<str>) -> u64 {
+    s.scopes.push(Scope { parent, binder, names: names.clone() })
+    s.scopes.len() - 1
+}
+
+priv fn Scopes.walk(mut s: Scopes, a: cel.ast.Ast, e: u64, scope: u64) {
+    match a.exprs[e].kind {
+        .Ident(_) => s.idents.push((e, scope))
+        .Fold(f) => {
+            // The range and the initial value are outside, and the result is out
+            // of sight of the loop variables.
+            s.walk(a, f.range, scope)
+            s.walk(a, f.init, scope)
+            let id = a.exprs[e].id
+            let accu = s.enter(scope, id, [f.accu.clone()])
+            let inner = s.enter(accu, id, [f.var.clone(), f.var2.clone()])
+            s.walk(a, f.condition, inner)
+            s.walk(a, f.step, inner)
+            s.walk(a, f.result, accu)
+        }
+        _ => {
+            for part in cel.ast.parts(a, e) { s.walk(a, part, scope) }
+        }
+    }
+}
+
+pub fn Scopes.of(a: cel.ast.Ast) -> Scopes {
+    let s = Scopes { scopes: [Scope { parent: 0, binder: 0, names: [] }] }
+    s.walk(a, a.root, 0)
+    s
+}
+
+/// The id of the comprehension that binds a name in a scope.
+pub fn Scopes.binder(s: Scopes, scope: u64, name: str) -> Option<i64> {
+    let at = scope
+    while at > 0 {
+        let x = s.scopes[at]
+        if !name.is_empty() && x.names.any({ n => n == name }) { return .Some(x.binder) }
+        at = x.parent
+    }
+    .None
+}
+
+/// The names in a scope, each with the id of what binds it.
+pub fn Scopes.names(s: Scopes, scope: u64) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    let at = scope
+    while at > 0 {
+        let x = s.scopes[at]
+        for name in x.names {
+            if !name.is_empty() && !out.any({ o => o.0 == name }) { out.push((name.clone(), x.binder)) }
+        }
+        at = x.parent
+    }
+    out
+}
+
+/// The comprehension that binds each identifier that one does, by id. The
+/// others name something the environment declares.
+pub fn bindings(a: cel.ast.Ast) -> Map<i64, i64> {
+    let s = Scopes.of(a)
+    let out: Map<i64, i64> = Map.new()
+    for (e, scope) in s.idents {
+        let name = ident_name(a, e) ?? continue
+        if s.binder(scope, name) is .Some(id) { out.insert(a.exprs[e].id, id) }
+    }
+    out
+}
+
+/// Whether two expressions have the same names bound by the same comprehensions.
+pub fn same_bindings(a: Map<i64, i64>, b: Map<i64, i64>) -> bool {
+    if a.len() != b.len() { return false }
+    for (id, binder) in a.entries() {
+        if b.lookup(id) != .Some(binder) { return false }
+    }
+    true
+}
+
+/// The function names that stand for operators: how each is written, how tightly
+/// it binds (less is tighter) and how many operands it has. What is written
+/// around its operands has no spelling.
+priv const OPERATORS: [(str, str, u64, u64); 21] = [
+    ("_?_:_", "", 8, 3), ("_||_", "||", 7, 2), ("_&&_", "&&", 6, 2), ("_==_", "==", 5, 2), ("_>_", ">", 5, 2)
+    ("_>=_", ">=", 5, 2), ("@in", "in", 5, 2), ("_<_", "<", 5, 2), ("_<=_", "<=", 5, 2), ("_!=_", "!=", 5, 2)
+    ("_in_", "in", 5, 2), ("_+_", "+", 4, 2), ("_-_", "-", 4, 2), ("_/_", "/", 3, 2), ("_%_", "%", 3, 2)
+    ("_*_", "*", 3, 2), ("!_", "!", 2, 1), ("-_", "-", 2, 1), ("_[_]", "", 1, 2), ("_[?_]", "", 1, 2), ("_?._", "", 1, 2)
+]
+
+/// How an operator is written, or an empty text if that is around its operands.
+pub fn operator_text(function: str) -> Option<str> {
+    for (name, text, _, _) in OPERATORS {
+        if name == function { return .Some(text.clone()) }
+    }
+    .None
+}
+
+/// How tightly a binary operator that is written between its operands binds.
+pub fn infix_precedence(function: str) -> Option<u64> {
+    for (name, _, precedence, arity) in OPERATORS {
+        if name == function { return if arity == 2 && precedence >= 3 { .Some(precedence) } else { .None } }
+    }
+    .None
+}
+
+/// The text by which to refer to an operator, for those that have one.
+pub fn operator_symbol(function: str) -> Option<str> {
+    match function {
+        "_?_:_" => .Some("?")
+        "_[_]" => .Some("[")
+        "_[?_]" | "_?._" => .None
+        _ => operator_text(function)
+    }
+}
+
+/// The macros of plain CEL.
+pub fn is_standard_macro(name: str) -> bool {
+    match name {
+        "has" | "all" | "exists" | "exists_one" | "map" | "filter" => true
+        _ => false
+    }
+}
+
+pub fn is_keyword(name: str) -> bool { name == "true" || name == "false" || name == "null" }
+
+pub fn is_conversion(name: str) -> bool {
+    match name {
+        "bool" | "bytes" | "double" | "duration" | "dyn" | "int" | "string" | "timestamp" | "type" | "uint" => true
+        _ => false
+    }
+}

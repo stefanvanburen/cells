@@ -16,9 +16,18 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-      with:
-        go-version-file: 'go.mod'
+    - name: Install Blood
+      env:
+        VERSION: 0.0.25
+        SHA256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+      run: |
+        archive="blood-$VERSION-linux-x86_64.tar.gz"
+        curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v$VERSION/$archive"
+        echo "$SHA256  $archive" | sha256sum --check
+        mkdir "$RUNNER_TEMP/blood"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+        rm "$archive"
+        echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
     - uses: tombi-toml/setup-tombi@7417bd6e820cf0d4f89d77b48d13ba5d060435bf # v1.11.3
     # Lint and tests run as prek hooks (see prek.toml), so each has one
     # definition shared with the commit hook and `just check`.

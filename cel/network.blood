@@ -1,0 +1,251 @@
+namespace cel.network
+
+/// An IPv4 address, whose number is `low`, or an IPv6 one.
+@derive(Copy, Eq, Show)
+pub struct Address {
+    pub high: u64
+    pub low: u64
+    pub is_v4: bool
+}
+
+/// A block of addresses: those that share the first `bits` bits of `address`.
+@derive(Copy, Eq, Show)
+pub struct Block {
+    pub address: Address
+    pub bits: i64
+}
+
+/// Why text is not an address or a block.
+pub struct Unfit { pub message: str }
+
+priv fn refuse(text: str, why: str) -> Unfit { Unfit { message: "ParseAddr(${cel.quote.quote(text)}): $why" } }
+
+priv fn refuse_at(text: str, why: str, s: [u8], at: u64) -> Unfit {
+    refuse(text, "$why (at ${cel.quote.quote(std.text.from_utf8_lossy(s[at..s.len()]))})")
+}
+
+/// Reads the four numbers of an IPv4 address, which start at `from`.
+priv fn read_v4(text: str, s: [u8], from: u64) -> u64 fails { Unfit } {
+    let out = 0u64
+    let dots = 0u64
+    let value = 0u64
+    let digits = 0u64
+    for i in from..s.len() {
+        let x = s[i]
+        if x >= '0' && x <= '9' {
+            if digits == 1 && value == 0 { fail refuse(text, "IPv4 field has octet with leading zero") }
+            value = value * 10 + (x - '0').to_u64()
+            digits += 1
+            if value > 255 { fail refuse(text, "IPv4 field has value >255") }
+        } else if x == '.' {
+            if i == from || i == s.len() - 1 || s[i - 1] == '.' {
+                fail refuse_at(text, "IPv4 field must have at least one digit", s, i)
+            }
+            if dots == 3 { fail refuse(text, "IPv4 address too long") }
+            out = out * 256 + value
+            dots += 1
+            value = 0
+            digits = 0
+        } else {
+            fail refuse_at(text, "unexpected character", s, i)
+        }
+    }
+    if dots < 3 { fail refuse(text, "IPv4 address too short") }
+    out * 256 + value
+}
+
+/// Reads an IPv6 address, which must have no zone.
+priv fn read_v6(text: str, s: [u8]) -> Address fails { Unfit } {
+    // The address in groups of 16 bits, and where among them the `::` is.
+    let groups: Vec<u64> = []
+    let gap: Option<u64> = .None
+    let at = 0u64
+    if s.len() >= 2 && s[0] == ':' && s[1] == ':' {
+        gap = .Some(0)
+        at = 2
+        if s.len() == 2 { return Address { high: 0, low: 0, is_v4: false } }
+    }
+    while groups.len() < 8 {
+        let start = at
+        let value = 0u64
+        while at < s.len() {
+            let x = s[at]
+            let digit = if x >= '0' && x <= '9' { x - '0' } else if (x | 32) >= 'a' && (x | 32) <= 'f' { (x | 32) - 'a' + 10 } else { break }
+            value = value * 16 + digit.to_u64()
+            if at - start > 3 { fail refuse_at(text, "each group must have 4 or less digits", s, start) }
+            at += 1
+        }
+        if at == start { fail refuse_at(text, "each colon-separated field must have at least one digit", s, start) }
+        if at < s.len() && s[at] == '.' {
+            if gap.is_none() && groups.len() != 6 {
+                fail refuse_at(text, "embedded IPv4 address must replace the final 2 fields of the address", s, start)
+            }
+            if groups.len() > 6 {
+                fail refuse_at(text, "too many hex fields to fit an embedded IPv4 at the end of the address", s, start)
+            }
+            let v4 = read_v4(text, s, start)?
+            groups.push(v4 / 65536)
+            groups.push(v4 % 65536)
+            at = s.len()
+            break
+        }
+        groups.push(value)
+        if at == s.len() { break }
+        if s[at] != ':' { fail refuse_at(text, "unexpected character, want colon", s, at) }
+        if at + 1 == s.len() { fail refuse_at(text, "colon must be followed by more characters", s, at) }
+        at += 1
+        if s[at] == ':' {
+            if gap.is_some() { fail refuse_at(text, "multiple :: in address", s, at) }
+            gap = .Some(groups.len())
+            at += 1
+            if at == s.len() { break }
+        }
+    }
+    if at < s.len() { fail refuse_at(text, "trailing garbage after address", s, at) }
+    if groups.len() < 8 && gap.is_none() { fail refuse(text, "address string too short") }
+    if groups.len() == 8 && gap.is_some() { fail refuse(text, "the :: must expand to at least one field of zeros") }
+    let missing = 8 - groups.len()
+    let out = Address { high: 0, low: 0, is_v4: false }
+    for i in 0u64..8 {
+        let from = gap ?? 8
+        let value = if i < from { groups[i] } else if i < from + missing { 0u64 } else { groups[i - missing] }
+        if i < 4 { out.high = out.high * 65536 + value } else { out.low = out.low * 65536 + value }
+    }
+    out
+}
+
+/// Reads an address, and whether a zone follows it.
+priv fn read(text: str) -> (Address, bool) fails { Unfit } {
+    let s = std.bytes.of_str(text)
+    for x in s {
+        if x == '.' { return (Address { high: 0, low: read_v4(text, s, 0)?, is_v4: true }, false) }
+        if x == '%' { fail refuse(text, "missing IPv6 address") }
+        if x == ':' {
+            let end = text.find("%") ?? s.len()
+            if end + 1 == s.len() { fail refuse(text, "zone must be a non-empty string") }
+            return (read_v6(text, s[0..end])?, end < s.len())
+        }
+    }
+    fail refuse(text, "unable to parse IP")
+}
+
+/// Whether an IPv6 address stands for an IPv4 one.
+priv fn Address.is_mapped(a: Address) -> bool { !a.is_v4 && a.high == 0 && a.low >> 32 == 0xffff }
+
+pub fn parse_address(text: str) -> Address fails { Unfit } {
+    let quoted = cel.quote.quote(text)
+    let (a, zone) = read(text) catch {
+        Unfit { message } => fail Unfit { message: "IP Address $quoted parse error during conversion from string: $message" }
+    }
+    if zone { fail Unfit { message: "IP address $quoted with zone value is not allowed" } }
+    if a.is_mapped() { fail Unfit { message: "IPv4-mapped IPv6 address $quoted is not allowed" } }
+    a
+}
+
+pub fn parse_block(text: str) -> Block fails { Unfit } {
+    let quoted = cel.quote.quote(text)
+    let before = "CIDR $quoted parse error during conversion from string: netip.ParsePrefix($quoted): "
+    let slash = text.rfind("/") catch { _ => fail Unfit { message: "${before}no '/'" } }
+    let (address, zone) = read(text[0..slash]) catch {
+        Unfit { message } => fail Unfit { message: "$before$message" }
+    }
+    if zone { fail Unfit { message: "${before}IPv6 zones cannot be present in a prefix" } }
+    let digits = text[slash + 1..text.len()].clone()
+    let parsed = cel.number.parse_int(digits)
+    let first = std.bytes.of_str(digits)
+    if first.len() > 1 && (first[0] < '1' || first[0] > '9') { parsed = .None }
+    let bits = parsed ?? fail Unfit { message: "${before}bad bits after slash: ${cel.quote.quote(digits)}" }
+    if bits < 0 || bits > address.width() { fail Unfit { message: "${before}prefix length out of range" } }
+    if address.is_mapped() { fail Unfit { message: "IPv4-mapped IPv6 address $quoted is not allowed" } }
+    Block { address, bits }
+}
+
+/// How many bits long the address is.
+pub fn Address.width(a: Address) -> i64 { if a.is_v4 { 32 } else { 128 } }
+
+/// The first 16 bits.
+priv fn Address.start(a: Address) -> u64 { if a.is_v4 { a.low >> 16 } else { a.high >> 48 } }
+
+pub fn Address.is_loopback(a: Address) -> bool { if a.is_v4 { a.low >> 24 == 127 } else { a.high == 0 && a.low == 1 } }
+
+pub fn Address.is_unspecified(a: Address) -> bool { a.high == 0 && a.low == 0 }
+
+pub fn Address.is_link_local_unicast(a: Address) -> bool {
+    if a.is_v4 { a.start() == 0xa9fe } else { a.start() & 0xffc0 == 0xfe80 }
+}
+
+pub fn Address.is_link_local_multicast(a: Address) -> bool {
+    if a.is_v4 { a.low >> 8 == 0xe00000 } else { a.start() & 0xff0f == 0xff02 }
+}
+
+pub fn Address.is_global_unicast(a: Address) -> bool {
+    let multicast = if a.is_v4 { a.low >> 28 == 0xe } else { a.start() >> 8 == 0xff }
+    let broadcast = a.is_v4 && a.low == 0xffffffff
+    !a.is_unspecified() && !broadcast && !a.is_loopback() && !multicast && !a.is_link_local_unicast()
+}
+
+/// Clears all but the first `bits` bits.
+priv fn Address.mask(a: Address, bits: i64) -> Address {
+    let n = if a.is_v4 { bits + 96 } else { bits }
+    let high = if n >= 64 { a.high } else { keep(a.high, n) }
+    let low = if n <= 64 { 0u64 } else { keep(a.low, n - 64) }
+    Address { high, low, is_v4: a.is_v4 }
+}
+
+/// Clears all but the first `bits` of 64 bits.
+priv fn keep(x: u64, bits: i64) -> u64 {
+    if bits <= 0 { return 0 }
+    let rest = (64 - bits).to_u32()
+    x >> rest << rest
+}
+
+pub fn Block.masked(b: Block) -> Block { Block { address: b.address.mask(b.bits), bits: b.bits } }
+
+pub fn Block.contains(b: Block, a: Address) -> bool { a.is_v4 == b.address.is_v4 && a.mask(b.bits) == b.address.mask(b.bits) }
+
+/// Whether the block contains all of another.
+pub fn Block.covers(b: Block, other: Block) -> bool { b.bits <= other.bits && b.contains(other.address) }
+
+pub fn Address.format(a: Address) -> str {
+    if a.is_v4 { return "${a.low >> 24}.${a.low >> 16 & 255}.${a.low >> 8 & 255}.${a.low & 255}" }
+    let groups: Vec<u64> = []
+    for i in 0u32..4 { groups.push(a.high >> (48 - i * 16) & 0xffff) }
+    for i in 0u32..4 { groups.push(a.low >> (48 - i * 16) & 0xffff) }
+    let start = 8u64
+    let end = 8u64
+    for i in 0u64..8 {
+        let j = i
+        while j < 8 && groups[j] == 0 { j += 1 }
+        if j - i >= 2 && j - i > end - start {
+            start = i
+            end = j
+        }
+    }
+    let out = ""
+    let i = 0u64
+    while i < 8 {
+        if i == start {
+            out.push("::")
+            i = end
+            continue
+        }
+        if i > 0 && i != end { out.push(":") }
+        out.push(cel.number.format_hex(groups[i]))
+        i += 1
+    }
+    out
+}
+
+pub fn Block.format(b: Block) -> str { "${b.address.format()}/${b.bits}" }
+
+test "addresses" {
+    let round: [str; 8] = ["127.0.0.1", "::", "::1", "2001:db8::", "1:0:0:2::3", "1:2:3:4:5:6:7:8", "fe80::1:0:0:1", "::102:304"]
+    for text in round { assert parse_address(text)?.format() == text }
+    assert parse_address("::1.2.3.4")?.format() == "::102:304"
+    for text in ["1.2.3", "1.2.3.256", "::ffff:1.2.3.4", "fe80::1%en0", "1::2::3", "x"] {
+        assert (try parse_address(text)).ok().is_none()
+    }
+    let b = parse_block("10.1.2.3/8")?
+    assert b.masked().format() == "10.0.0.0/8"
+    assert b.contains(parse_address("10.200.0.1")?) && !b.contains(parse_address("11.0.0.1")?)
+}

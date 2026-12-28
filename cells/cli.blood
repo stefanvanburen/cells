@@ -1,0 +1,279 @@
+namespace cells.cli
+
+/// What a flag holds. A switch is a flag that needs no value.
+@derive(Copy, Eq)
+pub enum FlagKind {
+    Switch
+    Text
+    List
+}
+
+pub struct Flag {
+    pub name: str
+    pub kind: FlagKind
+    pub usage: str
+    /// One letter that does the same, or nothing.
+    pub short: str = ""
+    pub required: bool = false
+    /// Whether only the program itself takes it, rather than its commands too.
+    pub local: bool = false
+}
+
+pub struct Command {
+    pub name: str
+    pub summary: str
+    pub usage: str = ""
+    pub flags: Vec<Flag> = []
+}
+
+/// The program, whose flags its commands take as well.
+pub struct Program {
+    pub root: Command
+    pub commands: Vec<Command>
+}
+
+/// What the command line asks for.
+pub struct Invocation {
+    /// The command, or nothing if there is none.
+    pub command: str = ""
+    pub args: Vec<str> = []
+    switches: Set<str>
+    /// The values given for each flag, in order.
+    values: Map<str, Vec<str>>
+}
+
+pub fn Invocation.has(i: Invocation, flag: str) -> bool { i.switches.contains(flag) }
+
+/// The values of a flag that can be repeated.
+pub fn Invocation.list(i: Invocation, flag: str) -> Vec<str> { i.values.lookup(flag) ?? [] }
+
+/// The value of a flag, which is the last one given.
+pub fn Invocation.text(i: Invocation, flag: str) -> str {
+    let all = i.list(flag)
+    if all.is_empty() { "" } else { all[all.len() - 1].clone() }
+}
+
+/// A request for the help of a command, or of the program.
+pub struct Help { pub command: str }
+
+/// Something wrong with the command line.
+pub struct Misused { pub message: str }
+
+priv fn misused(message: str) -> Misused { Misused { message: message.clone() } }
+
+priv fn Program.command(p: Program, name: str) -> Option<Command> {
+    for c in p.commands {
+        if c.name == name { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// The flags a command takes, its own first. For the program itself, those are
+/// all of its own.
+priv fn Program.flags(p: Program, name: str) -> Vec<Flag> {
+    let c = p.command(name) ?? return p.root.flags.clone()
+    let out = c.flags.clone()
+    for f in p.root.flags {
+        if !f.local { out.push(f.clone()) }
+    }
+    out
+}
+
+priv fn find_flag(flags: Vec<Flag>, name: str) -> Option<Flag> {
+    if name.is_empty() { return .None }
+    for f in flags {
+        if f.name == name || f.short == name { return .Some(f.clone()) }
+    }
+    .None
+}
+
+/// The edit distance between two names, by bytes.
+priv fn edits(a: str, b: str) -> u64 {
+    let row: Vec<u64> = []
+    for j in 0..b.len() + 1 { row.push(j) }
+    for i in 0..a.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let cost = if a.byte(i) == b.byte(j) { corner } else { corner + 1 }
+            corner = row[j + 1]
+            row[j + 1] = std.num.min(cost, std.num.min(row[j], row[j + 1]) + 1)
+        }
+    }
+    row[b.len()]
+}
+
+/// How alike two names are, from 0 to 1.
+priv fn likeness(typed: str, name: str) -> f64 {
+    let a = typed.lower()
+    if a == name { return 1.0 }
+    if name.starts_with(a) { return 0.9 }
+    1.0 - edits(a, name).to_f64() / std.num.max(a.len(), name.len()).to_f64()
+}
+
+priv fn Program.unknown(p: Program, typed: str) -> Misused {
+    let close: Vec<(f64, str)> = []
+    for c in p.commands {
+        let score = likeness(typed, c.name)
+        if score > 0.5 && !typed.is_empty() { close.push((0.0 - score, c.name.clone())) }
+    }
+    close.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let message = "unknown command ${cel.quote.quote(typed)}"
+    if !close.is_empty() { message.push(". Did you mean one of these?") }
+    for i in 0..std.num.min(close.len(), 3) { message.push("\n\t${close[i].1}") }
+    Misused { message }
+}
+
+/// Finds the command that the arguments name, which is the first that is neither
+/// a flag nor the value of one.
+priv fn Program.find_command(p: Program, args: Vec<str>) -> str fails { Misused } {
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if !arg.starts_with("-") {
+            for c in p.commands {
+                if c.name == arg.lower() { return c.name.clone() }
+            }
+            fail p.unknown(arg)
+        }
+        let dashes: u64 = 1
+        while dashes < arg.len() && arg.byte(dashes) == '-' { dashes += 1 }
+        let name = arg[dashes..arg.len()].clone()
+        i += 1
+        if !arg.contains("=") && find_flag(p.root.flags, name) is .Some(f) && f.kind != .Switch && !f.local { i += 1 }
+    }
+    ""
+}
+
+priv fn read_switch(value: str) -> Option<bool> {
+    match value {
+        "1" | "t" | "T" | "TRUE" | "true" | "True" => .Some(true)
+        "0" | "f" | "F" | "FALSE" | "false" | "False" => .Some(false)
+        _ => .None
+    }
+}
+
+/// Reads the command line. Flags can be anywhere before `--`.
+pub fn Program.parse(p: Program, all: Vec<str>) -> Invocation fails { Help, Misused } {
+    let end = all.index_of("--") ?? all.len()
+    let args = all[0..end].to_vec()
+    let command = p.find_command(args)?
+    if args.any({ a => a == "-h" || a == "--h" || a == "-help" || a == "--help" }) { fail Help { command } }
+
+    let out = Invocation { command, switches: Set.new(), values: Map.new() }
+    let path = if out.command.is_empty() { p.root.name.clone() } else { "${p.root.name} ${out.command}" }
+    let wrong = "command \"$path\": "
+    let flags = p.flags(out.command)
+    let given: Set<str> = Set.new()
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg.len() < 2 || !arg.starts_with("-") {
+            out.args.push(arg)
+            continue
+        }
+        let text = arg[(if arg.starts_with("--") { 2u64 } else { 1u64 })..arg.len()].clone()
+        if text.starts_with("-") || text.starts_with("=") { fail misused("${wrong}bad flag syntax: $arg") }
+        let equals = text.find("=") ?? text.len()
+        let name = text[0..equals].clone()
+        let f = find_flag(flags, name) ?? {
+            if name == "help" || name == "h" { fail Help { command: out.command } }
+            fail misused("${wrong}flag provided but not defined: -$name")
+        }
+        given.insert(f.name.clone())
+        if f.kind == .Switch {
+            let value = if equals < text.len() { text[equals + 1..text.len()].clone() } else { "true" }
+            let on = read_switch(value) ?? fail misused("${wrong}invalid boolean value ${cel.quote.quote(value)} for -$name: parse error")
+            if on { out.switches.insert(f.name.clone()) } else { out.switches.remove(f.name) }
+            continue
+        }
+        let value = ""
+        if equals < text.len() {
+            value = text[equals + 1..text.len()].clone()
+        } else {
+            if i == args.len() { fail misused("${wrong}flag needs an argument: -$name") }
+            value = args[i].clone()
+            i += 1
+        }
+        let list = out.values.lookup(f.name) ?? []
+        list.push(value)
+        out.values.insert(f.name.clone(), list)
+    }
+    if !out.command.is_empty() { out.args = out.args[1..out.args.len()].to_vec() }
+    for a in all[std.num.min(end + 1, all.len())..all.len()] { out.args.push(a.clone()) }
+    for f in flags {
+        if f.required && !given.contains(f.name) { fail misused("${wrong}required flag \"-${f.name}\" not set") }
+    }
+    out
+}
+
+/// Breaks a text into lines of at most a width, between words.
+priv fn wrap(text: str, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        if !line.is_empty() && line.len() + word.len() + 1 > width {
+            out.push(line.clone())
+            line = ""
+        }
+        if !line.is_empty() { line.push(" ") }
+        line.push(word)
+    }
+    out.push(line)
+    out
+}
+
+/// Lists names with what there is to say about each beside them.
+priv fn push_items(mut out: str, heading: str, items: Vec<(str, str)>) {
+    if items.is_empty() { return }
+    let sorted = items.clone()
+    let width: u64 = 0
+    for item in sorted { width = std.num.max(width, item.0.len()) }
+    out.push("\n$heading\n")
+    for (name, text) in sorted {
+        let lines = wrap(text, std.num.max(80 - std.num.min(width + 6, 60), 20))
+        out.push("  $name${" ".repeat(width - name.len() + 4)}${lines[0]}\n")
+        for line in lines[1..lines.len()] { out.push("${" ".repeat(width + 6)}$line\n") }
+    }
+}
+
+priv fn flag_items(flags: Vec<Flag>) -> Vec<(str, str)> {
+    let sorted = flags.clone()
+    sorted.sort_by_key(|f| f.name.clone())
+    let has_short = sorted.any({ f => !f.short.is_empty() })
+    let out: Vec<(str, str)> = []
+    for f in sorted {
+        let before = if !f.short.is_empty() { "-${f.short}, " } else if has_short { "    " } else { "" }
+        let value = match f.kind {
+            .Switch => ""
+            .Text => " string"
+            .List => " stringSlice"
+        }
+        out.push(("$before--${f.name}$value", if f.required { "${f.usage} (required)" } else { f.usage.clone() }))
+    }
+    out
+}
+
+/// How to use a command, or the program if there is no such command.
+pub fn Program.help(p: Program, name: str) -> str {
+    if p.command(name) is .Some(c) {
+        let usage = if c.usage.is_empty() { "${p.root.name} ${c.name} [flags]" } else { c.usage.clone() }
+        let out = "${c.summary}\n\nUsage:\n  $usage\n"
+        push_items(mut out, "Flags:", flag_items(c.flags))
+        let inherited: Vec<Flag> = []
+        for f in p.root.flags {
+            if !f.local { inherited.push(f.clone()) }
+        }
+        push_items(mut out, "Inherited Flags:", flag_items(inherited))
+        return out
+    }
+    let out = "${p.root.summary}\n\nUsage:\n  ${p.root.name} [flags] <command>\n"
+    let items: Vec<(str, str)> = []
+    for c in p.commands { items.push((c.name.clone(), c.summary.clone())) }
+    items.sort_by_key(|i| i.0.clone())
+    push_items(mut out, "Available Commands:", items)
+    push_items(mut out, "Flags:", flag_items(p.root.flags))
+    out.push("\nUse \"${p.root.name} [command] --help\" for more information about a command.\n")
+    out
+}

@@ -1,0 +1,788 @@
+namespace cel.message
+
+/// How the protobuf library starts its errors.
+pub const PREFIX: str = "proto:\u{a0}"
+
+const WELL_KNOWN: str = "google.protobuf."
+const VALUE: str = "google.protobuf.Value"
+const LIST: str = "google.protobuf.ListValue"
+const STRUCT: str = "google.protobuf.Struct"
+const ANY: str = "google.protobuf.Any"
+const DURATION: str = "google.protobuf.Duration"
+const TIMESTAMP: str = "google.protobuf.Timestamp"
+/// The largest integer that a JSON number holds exactly.
+const MAX_SAFE: i64 = 9007199254740991
+
+/// The fields of `google.protobuf.Value`.
+const NULL_VALUE: i32 = 1
+const NUMBER_VALUE: i32 = 2
+const STRING_VALUE: i32 = 3
+const BOOL_VALUE: i32 = 4
+const STRUCT_VALUE: i32 = 5
+const LIST_VALUE: i32 = 6
+
+pub fn is_message(f: cel.schema.Field) -> bool { f.kind == cel.descriptor.MESSAGE || f.kind == cel.descriptor.GROUP }
+
+/// The kind of the field of a wrapper such as `google.protobuf.Int32Value`.
+priv fn wrapped_kind(name: str) -> Option<i32> {
+    let kind = match name {
+        "google.protobuf.BoolValue" => cel.descriptor.BOOL
+        "google.protobuf.BytesValue" => cel.descriptor.BYTES
+        "google.protobuf.DoubleValue" => cel.descriptor.DOUBLE
+        "google.protobuf.FloatValue" => cel.descriptor.FLOAT
+        "google.protobuf.Int32Value" => cel.descriptor.INT32
+        "google.protobuf.Int64Value" => cel.descriptor.INT64
+        "google.protobuf.StringValue" => cel.descriptor.STRING
+        "google.protobuf.UInt32Value" => cel.descriptor.UINT32
+        "google.protobuf.UInt64Value" => cel.descriptor.UINT64
+        _ => return .None
+    }
+    .Some(kind)
+}
+
+/// The zero value of a kind of field that holds no message.
+priv fn zero(kind: i32) -> cel.value.Value {
+    match kind {
+        1 | 2 => .Double(0.0)
+        8 => .Bool(false)
+        9 => .Text("")
+        12 => .Bytes([])
+        4 | 6 | 7 | 13 => .Uint(0)
+        _ => .Int(0)
+    }
+}
+
+/// The value of a field that is not set.
+priv fn default_of(s: cel.schema.Schema, f: cel.schema.Field) -> cel.value.Value {
+    if f.default is .Some(bytes) {
+        let text = std.text.from_utf8_lossy(bytes)
+        match f.kind {
+            1 | 2 => {
+                let x = match text {
+                    "inf" => std.f64.INFINITY
+                    "-inf" => std.f64.NEG_INFINITY
+                    "nan" => std.f64.NAN
+                    _ => cel.number.parse_float(text) ?? 0.0
+                }
+                return .Double(if f.kind == cel.descriptor.FLOAT { x.to_f32().to_f64() } else { x })
+            }
+            8 => return .Bool(text == "true")
+            9 => return .Text(text)
+            12 => return .Bytes(unescape(bytes))
+            4 | 6 | 7 | 13 => return .Uint(cel.number.parse_uint(text) ?? 0)
+            14 => return .Int(s.enum_values.lookup("${f.target}.$text") ?? 0)
+            _ => return .Int(cel.number.parse_int(text) ?? 0)
+        }
+    }
+    if f.kind == cel.descriptor.ENUM { return .Int((s.enums.lookup(f.target) ?? 0).to_i64()) }
+    zero(f.kind)
+}
+
+/// Undoes the C escapes in the default of a bytes field.
+priv fn unescape(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i = 0u64
+    while i < b.len() {
+        if b[i] != '\\' || i + 1 == b.len() {
+            out.push(b[i])
+            i += 1
+            continue
+        }
+        i += 1
+        let x = b[i]
+        if x >= '0' && x <= '7' {
+            let n = 0u32
+            let end = std.num.min(i + 3, b.len())
+            while i < end && b[i] >= '0' && b[i] <= '7' {
+                n = n * 8 + (b[i] - '0').to_u32()
+                i += 1
+            }
+            out.push((n & 255).to_u8())
+            continue
+        }
+        i += 1
+        if x == 'x' {
+            let n = 0u32
+            let end = std.num.min(i + 2, b.len())
+            while i < end && hex_digit(b[i]) is .Some(d) {
+                n = n * 16 + d.to_u32()
+                i += 1
+            }
+            out.push(n.to_u8())
+            continue
+        }
+        out.push(match x {
+            'a' => 7u8
+            'b' => 8u8
+            't' => 9u8
+            'n' => 10u8
+            'v' => 11u8
+            'f' => 12u8
+            'r' => 13u8
+            _ => x
+        })
+    }
+    out
+}
+
+priv fn slot(h: cel.value.Heap, m: u64, number: i32) -> Option<cel.value.Value> {
+    for s in h.messages[m].slots {
+        if s.number == number { return .Some(s.value.clone()) }
+    }
+    .None
+}
+
+priv fn int_slot(h: cel.value.Heap, m: u64, number: i32) -> i64 {
+    if slot(h, m, number) is .Some(.Int(n)) { n } else { 0 }
+}
+
+/// Sets a field, keeping the fields in order.
+priv fn put(mut m: cel.value.Message, number: i32, move value: cel.value.Value) {
+    let i = 0u64
+    while i < m.slots.len() && m.slots[i].number < number { i += 1 }
+    if i < m.slots.len() && m.slots[i].number == number {
+        m.slots[i].value = value
+        return
+    }
+    m.slots.push(cel.value.Slot { number, value })
+    let j = m.slots.len() - 1
+    while j > i {
+        m.slots.swap(j, j - 1)
+        j -= 1
+    }
+}
+
+/// A message with one field, unless it holds what is there anyway.
+priv fn single(mut h: cel.value.Heap, name: str, number: i32, move value: cel.value.Value, presence: bool) -> cel.value.Value {
+    let m = cel.value.Message { name: name.clone() }
+    if presence || !is_default(h, value) { put(mut m, number, value) }
+    h.message(m)
+}
+
+/// Whether a field without presence that held this would count as not set.
+priv fn is_default(h: cel.value.Heap, v: cel.value.Value) -> bool {
+    match v {
+        .Double(x) => x.to_bits() == 0
+        .Message(_) => false
+        _ => h.is_zero(v)
+    }
+}
+
+priv fn seconds_and_nanos(mut h: cel.value.Heap, name: str, seconds: i64, nanos: i64) -> cel.value.Value {
+    let m = cel.value.Message { name: name.clone() }
+    if seconds != 0 { put(mut m, 1, .Int(seconds)) }
+    if nanos != 0 { put(mut m, 2, .Int(nanos)) }
+    h.message(m)
+}
+
+/// Makes what an expression sees of a value kept in a message: the well-known
+/// messages stand for values of other types.
+pub fn expose(mut h: cel.value.Heap, s: cel.schema.Schema, v: cel.value.Value) -> cel.value.Value fails { cel.value.Failed } {
+    let .Message(m) = v else { return v.clone() }
+    let name = h.messages[m].name.clone()
+    if !name.starts_with(WELL_KNOWN) { return v.clone() }
+    if wrapped_kind(name) is .Some(kind) { return slot(h, m, 1) ?? zero(kind) }
+    match name {
+        "google.protobuf.Any" => {
+            let inner = unpack(mut h, s, m)?
+            expose(mut h, s, inner)?
+        }
+        "google.protobuf.Duration" => {
+            let seconds = int_slot(h, m, 1)
+            let nanos = try { seconds.checked_mul(cel.instant.SECOND)?.checked_add(int_slot(h, m, 2))? } catch {
+                _ => if seconds < 0 { cel.number.MIN_INT } else { cel.number.MAX_INT }
+            }
+            .Duration(nanos)
+        }
+        "google.protobuf.Timestamp" => {
+            let nanos = int_slot(h, m, 2)
+            let carry = nanos.div_floor(cel.instant.SECOND)
+            .Timestamp(cel.instant.Instant { second: int_slot(h, m, 1).wrapping_add(carry), nanos: nanos - carry * cel.instant.SECOND })
+        }
+        "google.protobuf.ListValue" => match slot(h, m, 1) {
+            .Some(elements) => expose_all(mut h, s, elements)
+            .None => h.list([])
+        }
+        "google.protobuf.Struct" => match slot(h, m, 1) {
+            .Some(fields) => expose_all(mut h, s, fields)
+            .None => h.map(cel.value.Entries.new())
+        }
+        "google.protobuf.Value" => {
+            if h.messages[m].slots.is_empty() { return .Null }
+            let kind = h.messages[m].slots[0].value.clone()
+            if h.messages[m].slots[0].number == NULL_VALUE { return .Null }
+            expose(mut h, s, kind)?
+        }
+        _ => v.clone()
+    }
+}
+
+/// Exposes the elements of a list or the values of a map.
+priv fn expose_all(mut h: cel.value.Heap, s: cel.schema.Schema, v: cel.value.Value) -> cel.value.Value {
+    match v {
+        .List(i) => {
+            let out: Vec<cel.value.Value> = []
+            for j in 0..h.lists[i].len() {
+                let e = h.lists[i][j].clone()
+                out.push(expose_element(mut h, s, e))
+            }
+            h.list(out)
+        }
+        .Map(i) => {
+            let out = cel.value.Entries { keys: h.maps[i].keys.clone(), places: h.maps[i].places.clone() }
+            for j in 0..h.maps[i].values.len() {
+                let e = h.maps[i].values[j].clone()
+                out.values.push(expose_element(mut h, s, e))
+            }
+            h.map(out)
+        }
+        _ => v.clone()
+    }
+}
+
+/// The failure to read a message, always an `Any` of unknown type, which Go
+/// writes out as text.
+priv fn unreadable(h: cel.value.Heap, v: cel.value.Value) -> cel.value.Failed {
+    let fields = ""
+    if v is .Message(m) {
+        if slot(h, m, 1) is .Some(.Text(url)) { fields = "type_url:${cel.quote.quote(url)}" }
+        if slot(h, m, 2) is .Some(.Bytes(b)) {
+            let text = cel.quote.quote_bytes(b)
+            fields = if fields.is_empty() { "value:$text" } else { "$fields value:$text" }
+        }
+    }
+    cel.value.failed("unsupported conversion to ref.Val: (*dynamicpb.Message)$fields")
+}
+
+priv fn expose_element(mut h: cel.value.Heap, s: cel.schema.Schema, v: cel.value.Value) -> cel.value.Value {
+    expose(mut h, s, v) catch {
+        cel.value.Failed { .. } => .Error(unreadable(h, v))
+    }
+}
+
+/// Reads a field.
+pub fn get(mut h: cel.value.Heap, s: cel.schema.Schema, m: u64, f: cel.schema.Field) -> cel.value.Value fails { cel.value.Failed } {
+    if slot(h, m, f.number) is .Some(v) {
+        if f.map {
+            let holds_messages = s.field(f.target, "value") is .Some(value) && is_message(value)
+            return if holds_messages { expose_all(mut h, s, v) } else { v }
+        }
+        if !is_message(f) { return v }
+        if f.repeated { return expose_all(mut h, s, v) }
+        return expose(mut h, s, v)?
+    }
+    if f.map { return h.map(cel.value.Entries.new()) }
+    if f.repeated { return h.list([]) }
+    if !is_message(f) { return default_of(s, f) }
+    if wrapped_kind(f.target).is_some() || f.target == ANY || f.target == VALUE { return .Null }
+    let empty = h.message(cel.value.Message { name: f.target.clone() })
+    expose(mut h, s, empty)?
+}
+
+pub fn has(h: cel.value.Heap, m: u64, f: cel.schema.Field) -> bool { slot(h, m, f.number).is_some() }
+
+/// Stands for the kind of the elements of bytes, next to those of fields.
+const BYTE: i32 = 0
+
+/// The name Go gives the type of what a field holds.
+priv fn go_type(kind: i32, target: str) -> str {
+    match kind {
+        1 => "float64"
+        2 => "float32"
+        3 | 16 | 18 => "int64"
+        4 | 6 => "uint64"
+        5 | 15 | 17 => "int32"
+        7 | 13 => "uint32"
+        8 => "bool"
+        9 => "string"
+        12 => "[]uint8"
+        BYTE => "uint8"
+        14 => "protoreflect.EnumNumber"
+        _ => {
+            if target == VALUE || target == LIST || target == STRUCT { return "*structpb.${short_name(target)}" }
+            if target == ANY { return "*anypb.Any" }
+            if target == DURATION { return "*durationpb.Duration" }
+            if target == TIMESTAMP { return "*timestamppb.Timestamp" }
+            if wrapped_kind(target).is_some() { "*wrapperspb.${short_name(target)}" } else { "*dynamicpb.Message" }
+        }
+    }
+}
+
+priv fn short_name(name: str) -> str { name[WELL_KNOWN.len()..name.len()].clone() }
+
+/// Fits an integer into a field, whose type may be narrower.
+priv fn narrow(v: cel.value.Value, kind: i32) -> Option<cel.value.Value> fails { cel.value.Failed } {
+    match v {
+        .Int(n) => match kind {
+            3 | 16 | 18 => .Some(.Int(n))
+            5 | 14 | 15 | 17 => {
+                if n < -2147483648 || n > 2147483647 { fail cel.value.failed("integer overflow") }
+                .Some(.Int(n))
+            }
+            _ => .None
+        }
+        .Uint(n) => match kind {
+            4 | 6 => .Some(.Uint(n))
+            BYTE => if n > 255 { fail cel.value.failed("unsigned integer overflow") } else { .Some(.Uint(n)) }
+            7 | 13 => {
+                if n > 4294967295 { fail cel.value.failed("unsigned integer overflow") }
+                .Some(.Uint(n))
+            }
+            _ => .None
+        }
+        .Double(x) => match kind {
+            1 => .Some(.Double(x))
+            2 => .Some(.Double(x.to_f32().to_f64()))
+            _ => .None
+        }
+        .Bool(_) => if kind == cel.descriptor.BOOL { .Some(v.clone()) } else { .None }
+        .Text(_) => if kind == cel.descriptor.STRING { .Some(v.clone()) } else { .None }
+        .Bytes(_) => if kind == cel.descriptor.BYTES { .Some(v.clone()) } else { .None }
+        _ => .None
+    }
+}
+
+/// Converts a value to what a field of a kind holds, or to nothing if the
+/// field should be left alone.
+priv fn to_native(mut h: cel.value.Heap, s: cel.schema.Schema, v: cel.value.Value, kind: i32, target: str) -> Option<cel.value.Value> fails { cel.value.Failed, cel.value.Halt } {
+    if v is .Optional(o) {
+        let i = o ?? fail cel.value.failed("optional.none() dereference")
+        let inner = h.optionals[i].clone()
+        return to_native(mut h, s, inner, kind, target)?
+    }
+    if v is .Error(e) { fail e.clone() }
+    if v is .Unknown { fail cel.value.Halt {} }
+    if narrow(v, kind)? is .Some(n) { return .Some(n) }
+    let to = go_type(kind, target)
+    if kind == cel.descriptor.MESSAGE || kind == cel.descriptor.GROUP {
+        if wrapped_kind(target) is .Some(inner) && narrow(v, inner)? is .Some(n) { return .Some(single(mut h, target, 1, n, false)) }
+        if target == ANY { return .Some(pack(mut h, s, v)?) }
+        if target == VALUE { return .Some(to_json(mut h, s, v)?) }
+    }
+    match v {
+        .Null => {
+            if to.starts_with("*") && target != LIST && target != STRUCT { return .None }
+            fail cel.value.failed("type conversion error from 'null_type' to '$to'")
+        }
+        .Int(_) => fail cel.value.failed("unsupported type conversion from 'int' to $to")
+        .Uint(_) => fail cel.value.failed("unsupported type conversion from 'uint' to $to")
+        .Double(_) => fail cel.value.failed("type conversion error from Double to '$to'")
+        .Text(_) => fail cel.value.failed("unsupported native conversion from string to '$to'")
+        .Bytes(_) => fail cel.value.failed("type conversion error from Bytes to '$to'")
+        .Bool(_) => fail cel.value.failed("type conversion error from bool to '$to'")
+        .Duration(n) => {
+            if target != DURATION { fail cel.value.failed("type conversion error from 'Duration' to '$to'") }
+            .Some(duration(mut h, n))
+        }
+        .Timestamp(t) => {
+            if target != TIMESTAMP { fail cel.value.failed("type conversion error from 'Timestamp' to '$to'") }
+            .Some(seconds_and_nanos(mut h, target, t.second, t.nanos))
+        }
+        .Type(_) => fail cel.value.failed("type conversion not supported for 'type'")
+        .Address(_) | .Block(_) => {
+            if to == "string" { return .Some(.Text(h.show(v))) }
+            fail cel.value.failed("unsupported type conversion to '$to'")
+        }
+        .List(i) => {
+            if target == LIST { return .Some(json_list(mut h, s, v)?) }
+            if kind == cel.descriptor.BYTES {
+                let out: Vec<u8> = []
+                for e in h.lists[i].clone() {
+                    if to_native(mut h, s, e, BYTE, "")? is .Some(.Uint(n)) { out.push(n.to_u8()) }
+                }
+                return .Some(.Bytes(out))
+            }
+            fail cel.value.failed("type conversion error from list to '$to'")
+        }
+        .Map(i) => {
+            if target == STRUCT { return .Some(json_struct(mut h, s, v)?) }
+            if !to.starts_with("*") { fail cel.value.failed("type conversion error from map to '$to'") }
+            .Some(from_map(mut h, s, i, target, to)?)
+        }
+        .Message(m) => {
+            let have = h.messages[m].name.clone()
+            if to == "*dynamicpb.Message" {
+                if have != target { fail cel.value.Halt {} }
+                return .Some(v.clone())
+            }
+            if !to.starts_with("*") { fail cel.value.failed("type conversion error from '*dynamicpb.Message' to '$to'") }
+            fail cel.value.failed("type conversion error: pb.Merge() arguments must be the same type. got: $target, $have")
+        }
+        .Token(_) | .Optional(_) | .Unknown | .Error(_) => fail cel.value.failed("type conversion error to '$to'")
+    }
+}
+
+priv fn duration(mut h: cel.value.Heap, nanos: i64) -> cel.value.Value {
+    seconds_and_nanos(mut h, DURATION, nanos / cel.instant.SECOND, nanos % cel.instant.SECOND)
+}
+
+/// The name of a field of a Go struct, for a key of a map.
+priv fn go_field(key: str) -> str {
+    let out = ""
+    let last = "_"
+    let source = key.trim()
+    let at = 0u64
+    while at < source.len() {
+        let end = at + std.text.decode_char(source, at).len
+        let text = source[at..end].clone()
+        at = end
+        let is_delimiter = text == "_" || text == "-"
+        if last == "_" || last == "-" {
+            if !is_delimiter { out.push(text.upper()) }
+        } else if !is_delimiter {
+            let after_lower = last >= "a" && last <= "z"
+            out.push(if after_lower { text } else { text.lower() })
+        }
+        last = text
+    }
+    out
+}
+
+/// Makes one of the well-known messages from a map of its fields.
+priv fn from_map(mut h: cel.value.Heap, s: cel.schema.Schema, map: u64, target: str, to: str) -> cel.value.Value fails { cel.value.Failed, cel.value.Halt } {
+    let m = cel.value.Message { name: target.clone() }
+    for i in 0..h.maps[map].keys.len() {
+        let key = h.maps[map].keys[i].clone()
+        let name = go_field(cel.convert.to_text(h, key)?)
+        let known: Option<cel.schema.Field> = if to == "*dynamicpb.Message" { .None } else { field_of(s, target, name) }
+        let f = known ?? fail cel.value.failed("type conversion error, no such field '$name' in type '${to[1..to.len()]}'")
+        let value = h.maps[map].values[i].clone()
+        if to_native(mut h, s, value, f.kind, f.target)? is .Some(n) && !is_default(h, n) { put(mut m, f.number, n) }
+    }
+    if to == "*dynamicpb.Message" { fail cel.value.Halt {} }
+    h.message(m)
+}
+
+priv fn field_of(s: cel.schema.Schema, message: str, go_name: str) -> Option<cel.schema.Field> {
+    if s.messages.get_view(message) is .Some(m) {
+        for f in m.fields {
+            if go_field(f.name) == go_name { return .Some(f.clone()) }
+        }
+    }
+    .None
+}
+
+/// Converts a value to a `google.protobuf.Value`.
+pub fn to_json(mut h: cel.value.Heap, s: cel.schema.Schema, v: cel.value.Value) -> cel.value.Value fails { cel.value.Failed, cel.value.Halt } {
+    let text = match v {
+        .Null => return single(mut h, VALUE, NULL_VALUE, .Int(0), true)
+        .Bool(_) => return single(mut h, VALUE, BOOL_VALUE, v.clone(), true)
+        .Double(_) => return single(mut h, VALUE, NUMBER_VALUE, v.clone(), true)
+        .Int(n) => {
+            if n >= -MAX_SAFE && n <= MAX_SAFE { return single(mut h, VALUE, NUMBER_VALUE, .Double(n.to_f64()), true) }
+            "$n"
+        }
+        .Uint(n) => {
+            if n <= MAX_SAFE.to_u64() { return single(mut h, VALUE, NUMBER_VALUE, .Double(n.to_f64()), true) }
+            "$n"
+        }
+        .Text(t) => t.clone()
+        .Bytes(b) => std.enc.base64_str(b, .Standard)
+        .Duration(_) | .Timestamp(_) => cel.convert.to_text(h, v)?
+        .List(_) => {
+            let list = json_list(mut h, s, v)?
+            return single(mut h, VALUE, LIST_VALUE, list, true)
+        }
+        .Map(_) => {
+            let fields = json_struct(mut h, s, v)?
+            return single(mut h, VALUE, STRUCT_VALUE, fields, true)
+        }
+        .Message(m) => return cel.json.from_message(mut h, s, m)?
+        .Optional(o) => {
+            let i = o ?? fail cel.value.failed("optional.none() dereference")
+            let inner = h.optionals[i].clone()
+            return to_json(mut h, s, inner)?
+        }
+        .Type(_) => fail cel.value.failed("type conversion not supported for 'type'")
+        .Address(_) | .Block(_) => fail cel.value.failed("unsupported type conversion to '*structpb.Value'")
+        .Error(e) => fail e.clone()
+        .Token(_) | .Unknown => fail cel.value.Halt {}
+    }
+    single(mut h, VALUE, STRING_VALUE, .Text(text), true)
+}
+
+priv fn json_list(mut h: cel.value.Heap, s: cel.schema.Schema, v: cel.value.Value) -> cel.value.Value fails { cel.value.Failed, cel.value.Halt } {
+    let .List(i) = v else { fail cel.value.Halt {} }
+    let out: Vec<cel.value.Value> = []
+    for j in 0..h.lists[i].len() {
+        let e = h.lists[i][j].clone()
+        out.push(to_json(mut h, s, e)?)
+    }
+    if out.is_empty() { return h.message(cel.value.Message { name: LIST.clone() }) }
+    let values = h.list(out)
+    single(mut h, LIST, 1, values, true)
+}
+
+priv fn json_struct(mut h: cel.value.Heap, s: cel.schema.Schema, v: cel.value.Value) -> cel.value.Value fails { cel.value.Failed, cel.value.Halt } {
+    let .Map(i) = v else { fail cel.value.Halt {} }
+    let out = cel.value.Entries.new()
+    for j in 0..h.maps[i].keys.len() {
+        let key = h.maps[i].keys[j].clone()
+        let name = to_native(mut h, s, key, cel.descriptor.STRING, "")? ?? fail cel.value.Halt {}
+        let value = h.maps[i].values[j].clone()
+        let json = to_json(mut h, s, value)?
+        out.set(name, json)?
+    }
+    if out.keys.is_empty() { return h.message(cel.value.Message { name: STRUCT.clone() }) }
+    let fields = h.map(out)
+    single(mut h, STRUCT, 1, fields, true)
+}
+
+/// Converts a value to a `google.protobuf.Any`.
+priv fn pack(mut h: cel.value.Heap, s: cel.schema.Schema, v: cel.value.Value) -> cel.value.Value fails { cel.value.Failed, cel.value.Halt } {
+    let inner = match v {
+        .Bool(_) => single(mut h, "google.protobuf.BoolValue", 1, v.clone(), false)
+        .Bytes(_) => single(mut h, "google.protobuf.BytesValue", 1, v.clone(), false)
+        .Double(_) => single(mut h, "google.protobuf.DoubleValue", 1, v.clone(), false)
+        .Int(_) => single(mut h, "google.protobuf.Int64Value", 1, v.clone(), false)
+        .Text(_) => single(mut h, "google.protobuf.StringValue", 1, v.clone(), false)
+        .Uint(_) => single(mut h, "google.protobuf.UInt64Value", 1, v.clone(), false)
+        .Duration(n) => duration(mut h, n)
+        .Timestamp(t) => seconds_and_nanos(mut h, TIMESTAMP, t.second, t.nanos)
+        .List(_) => json_list(mut h, s, v)?
+        .Map(_) => json_struct(mut h, s, v)?
+        .Message(_) => v.clone()
+        .Address(_) | .Block(_) => fail cel.value.failed("unsupported type conversion to '*anypb.Any'")
+        _ => to_json(mut h, s, v)?
+    }
+    let .Message(i) = inner else { fail cel.value.Halt {} }
+    let m = cel.value.Message { name: ANY.clone() }
+    put(mut m, 1, .Text("type.googleapis.com/${h.messages[i].name}"))
+    let bytes = cel.wire.encode(h, s, i)
+    if !bytes.is_empty() { put(mut m, 2, .Bytes(bytes)) }
+    h.message(m)
+}
+
+/// Reads the message in a `google.protobuf.Any`. Like cel-go, it only knows
+/// the messages protobuf itself declares.
+priv fn unpack(mut h: cel.value.Heap, s: cel.schema.Schema, any: u64) -> cel.value.Value fails { cel.value.Failed } {
+    let before = "unmarshal dynamic any failed: $PREFIX"
+    let url = if slot(h, any, 1) is .Some(.Text(t)) { t } else { "" }
+    if url.is_empty() { fail cel.value.failed("${before}invalid empty type URL") }
+    let slash = (try url.rfind("/")).ok()
+    let name = if slash is .Some(i) { url[i + 1..url.len()].clone() } else { url }
+    if !name.starts_with(WELL_KNOWN) || !s.messages.contains(name) { fail cel.value.failed("${before}not found") }
+    let bytes = if slot(h, any, 2) is .Some(.Bytes(b)) { b } else { [] }
+    cel.wire.decode(mut h, s, name, bytes) catch {
+        _ => fail cel.value.failed("${before}cannot parse invalid wire-format data")
+    }
+}
+
+/// Makes a message of the fields an expression gives it.
+pub fn build(mut h: cel.value.Heap, s: cel.schema.Schema, name: str, fields: Vec<(str, cel.value.Value)>) -> cel.value.Value fails { cel.value.Failed, cel.value.Halt } {
+    let m = cel.value.Message { name: name.clone() }
+    for i in 0..fields.len() {
+        let (field, value) = fields[i]
+        // A field that is given again only counts the last time.
+        let again = false
+        for j in i + 1..fields.len() {
+            if fields[j].0 == field { again = true }
+        }
+        if again { continue }
+        let f = s.field(name, field) ?? fail cel.value.failed("no such field: $field")
+        set_field(mut h, s, mut m, f, value)?
+    }
+    let made = h.message(m)
+    expose(mut h, s, made) catch {
+        cel.value.Failed { .. } => fail unreadable(h, made)
+    }
+}
+
+priv fn misfit(f: cel.schema.Field, message: str, why: str) -> cel.value.Failed {
+    cel.value.failed("field type conversion error for $message.${short_field(f)} value type: $why")
+}
+
+priv fn set_field(mut h: cel.value.Heap, s: cel.schema.Schema, mut m: cel.value.Message, f: cel.schema.Field, value: cel.value.Value) fails { cel.value.Failed, cel.value.Halt } {
+    let held: cel.value.Value = match value {
+        .Map(i) if f.map => {
+            let key = s.field(f.target, "key") ?? fail cel.value.Halt {}
+            let element = s.field(f.target, "value") ?? fail cel.value.Halt {}
+            let out = cel.value.Entries.new()
+            for j in 0..h.maps[i].keys.len() {
+                let k = h.maps[i].keys[j].clone()
+                let v = h.maps[i].values[j].clone()
+                let native = to_native(mut h, s, k, key.kind, "") catch {
+                    cel.value.Failed { message, .. } => fail misfit(f, m.name, message)
+                    _ => ?
+                }
+                let held = to_native(mut h, s, v, element.kind, element.target) catch {
+                    cel.value.Failed { message, .. } => fail misfit(f, m.name, message)
+                    _ => ?
+                }
+                if held is .Some(e) { out.set(native ?? fail cel.value.Halt {}, e)? }
+            }
+            h.map(out)
+        }
+        .List(i) if f.repeated && !f.map => {
+            let out: Vec<cel.value.Value> = []
+            for j in 0..h.lists[i].len() {
+                let v = h.lists[i][j].clone()
+                let held = to_native(mut h, s, v, f.kind, f.target) catch {
+                    cel.value.Failed { message, .. } => fail misfit(f, m.name, message)
+                    _ => ?
+                }
+                if held is .Some(e) { out.push(e) }
+            }
+            h.list(out)
+        }
+        _ => {
+            if f.repeated {
+                fail cel.value.failed("unsupported field type for ${m.name}.${short_field(f)}: ${cel.value.show_type(h.type_of(value))}")
+            }
+            let held = to_native(mut h, s, value, f.kind, f.target) catch {
+                cel.value.Failed { message, .. } => fail misfit(f, m.name, message)
+                    _ => ?
+            }
+            held ?? return
+        }
+    }
+    if !f.presence && is_default(h, held) { return }
+    if f.oneof is .Some(o) && s.messages.get_view(m.name) is .Some(d) {
+        m.slots.retain({ x => !d.fields.any({ g => g.number == x.number && g.oneof == .Some(o) }) })
+    }
+    put(mut m, f.number, held)
+}
+
+/// Whether two messages have equal fields.
+pub fn same(mut h: cel.value.Heap, s: cel.schema.Schema, a: u64, b: u64) -> bool {
+    if h.messages[a].name != h.messages[b].name { return false }
+    if h.messages[a].name == ANY {
+        let url = slot(h, a, 1) ?? .Text("")
+        let other = slot(h, b, 1) ?? .Text("")
+        if !same_value(mut h, s, url, other) { return false }
+        let bytes = slot(h, a, 2) ?? .Bytes([])
+        let others = slot(h, b, 2) ?? .Bytes([])
+        if same_value(mut h, s, bytes, others) { return true }
+        let x = unpack(mut h, s, a) ?? return false
+        let y = unpack(mut h, s, b) ?? return false
+        return same_value(mut h, s, x, y)
+    }
+    if h.messages[a].slots.len() != h.messages[b].slots.len() { return false }
+    for i in 0..h.messages[a].slots.len() {
+        if h.messages[a].slots[i].number != h.messages[b].slots[i].number { return false }
+        let x = h.messages[a].slots[i].value.clone()
+        let y = h.messages[b].slots[i].value.clone()
+        if !same_value(mut h, s, x, y) { return false }
+    }
+    true
+}
+
+/// Whether two values kept in messages, of the same type, are equal.
+priv fn same_value(mut h: cel.value.Heap, s: cel.schema.Schema, a: cel.value.Value, b: cel.value.Value) -> bool {
+    match (a, b) {
+        (.Bool(x), .Bool(y)) => x == y
+        (.Int(x), .Int(y)) => x == y
+        (.Uint(x), .Uint(y)) => x == y
+        (.Double(x), .Double(y)) => x == y
+        (.Text(x), .Text(y)) => x == y
+        (.Bytes(x), .Bytes(y)) => x == y
+        (.Message(x), .Message(y)) => same(mut h, s, x, y)
+        (.List(x), .List(y)) => {
+            if h.lists[x].len() != h.lists[y].len() { return false }
+            for i in 0..h.lists[x].len() {
+                let e = h.lists[x][i].clone()
+                let other = h.lists[y][i].clone()
+                if !same_value(mut h, s, e, other) { return false }
+            }
+            true
+        }
+        (.Map(x), .Map(y)) => {
+            if h.maps[x].keys.len() != h.maps[y].keys.len() { return false }
+            for i in 0..h.maps[x].keys.len() {
+                let key = h.maps[x].keys[i].clone()
+                let j = (h.maps[y].find(key) ?? .None) ?? return false
+                let e = h.maps[x].values[i].clone()
+                let other = h.maps[y].values[j].clone()
+                if !same_value(mut h, s, e, other) { return false }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn hex_digit(x: u8) -> Option<u8> {
+    if x >= '0' && x <= '9' { return .Some(x - '0') }
+    let lower = x | 32
+    if lower >= 'a' && lower <= 'f' { .Some(lower - 'a' + 10) } else { .None }
+}
+
+/// The name of a field without the package an extension's has.
+priv fn short_field(f: cel.schema.Field) -> str {
+    let dot = f.name.rfind(".") ?? return f.name.clone()
+    f.name[dot + 1..f.name.len()].clone()
+}
+
+/// Writes a value as the expression that makes it.
+pub fn format(mut h: cel.value.Heap, s: cel.schema.Schema, v: cel.value.Value) -> str {
+    match v {
+        .Null => "null"
+        .Bool(b) => "$b"
+        .Int(n) => "$n"
+        .Uint(n) => "${n}u"
+        .Double(x) => {
+            if x.is_nan() { return "double(\"NaN\")" }
+            if x.is_infinite() { return if x > 0.0 { "double(\"Infinity\")" } else { "double(\"-Infinity\")" } }
+            let text = cel.number.format_plain(x)
+            if text.contains(".") { text } else { "$text.0" }
+        }
+        .Text(s) => cel.quote.quote(s)
+        .Bytes(b) => {
+            let out = "b\""
+            for x in b { out.push("\\${x >> 6}${x >> 3 & 7}${x & 7}") }
+            "$out\""
+        }
+        .Duration(n) => "duration(\"${cel.instant.format_seconds(n)}\")"
+        .Timestamp(t) => {
+            let utc = cel.instant.Instant { second: t.second, nanos: t.nanos }
+            "timestamp(\"${utc.format()}\")"
+        }
+        .Type(t) => t.type_name()
+        .List(i) => {
+            let out = "["
+            let elements = h.lists[i].clone()
+            for j in 0..elements.len() {
+                if j > 0 { out.push(", ") }
+                out.push(format(mut h, s, elements[j]))
+            }
+            "$out]"
+        }
+        .Map(i) => {
+            let texts: Vec<(str, str)> = []
+            let entries = h.maps[i].clone()
+            for j in 0..entries.keys.len() {
+                let key = entries.keys[j]
+                // A key that is NaN cannot be found.
+                let lost = key is .Double(x) && x.is_nan()
+                texts.push((format(mut h, s, key), if lost { "%!s(<nil>)" } else { format(mut h, s, entries.values[j]) }))
+            }
+            texts.sort_by_key({ t => t.0.clone() })
+            let out = "{"
+            for j in 0..texts.len() {
+                if j > 0 { out.push(", ") }
+                out.push("${texts[j].0}: ${texts[j].1}")
+            }
+            "$out}"
+        }
+        .Optional(i) => match i {
+            .Some(i) => {
+                let inner = h.optionals[i].clone()
+                "optional.of(${format(mut h, s, inner)})"
+            }
+            .None => "optional.none()"
+        }
+        .Error(e) => e.message.clone()
+        .Message(i) => {
+            let m = h.messages[i].clone()
+            let out = "${m.name}{"
+            for j in 0..m.slots.len() {
+                let f = s.numbered(m.name, m.slots[j].number) ?? continue
+                if j > 0 { out.push(", ") }
+                let v = get(mut h, s, i, f) catch { cel.value.Failed { message, .. } => cel.value.Value.Text(message.clone()) }
+                out.push("${if s.is_extension(m.name, f.number) { "`${f.name}`" } else { f.name.clone() }}: ${format(mut h, s, v)}")
+            }
+            "$out}"
+        }
+        .Address(_) | .Block(_) | .Token(_) | .Unknown => h.show(v)
+    }
+}

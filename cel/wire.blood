@@ -1,0 +1,156 @@
+namespace cel.wire
+
+priv fn push_varint(mut out: Vec<u8>, move n: u64) {
+    while n >= 128 {
+        out.push((n & 127 | 128).to_u8())
+        n = n >> 7
+    }
+    out.push(n.to_u8())
+}
+
+priv fn push_fixed(mut out: Vec<u8>, n: u64, width: u32) {
+    for i in 0..width { out.push((n >> (i * 8) & 255).to_u8()) }
+}
+
+/// How values of a kind of field are laid out: 0 for varints, 1 and 5 for 8
+/// and 4 bytes, 2 for bytes after their length, and 3 for a group.
+priv fn layout(kind: i32) -> u64 {
+    match kind {
+        1 | 6 | 16 => 1
+        2 | 7 | 15 => 5
+        9 | 11 | 12 => 2
+        10 => 3
+        _ => 0
+    }
+}
+
+/// Writes a value without its field's number.
+priv fn push_value(mut out: Vec<u8>, h: cel.value.Heap, s: cel.schema.Schema, v: cel.value.Value, kind: i32) {
+    match v {
+        .Bool(b) => out.push(if b { 1u8 } else { 0u8 })
+        .Int(n) => match kind {
+            17 | 18 => push_varint(mut out, (n << 1 ^ n >> 63).cast_unsigned())
+            15 => push_fixed(mut out, n.cast_unsigned() & 0xffffffff, 4)
+            16 => push_fixed(mut out, n.cast_unsigned(), 8)
+            _ => push_varint(mut out, n.cast_unsigned())
+        }
+        .Uint(n) => match kind {
+            6 => push_fixed(mut out, n, 8)
+            7 => push_fixed(mut out, n, 4)
+            _ => push_varint(mut out, n)
+        }
+        .Double(x) => if kind == cel.descriptor.FLOAT { push_fixed(mut out, x.to_f32().to_bits().to_u64(), 4) } else { push_fixed(mut out, x.to_bits(), 8) }
+        .Text(t) => {
+            let bytes = std.bytes.of_str(t)
+            push_varint(mut out, bytes.len())
+            out.append_copy(bytes)
+        }
+        .Bytes(b) => {
+            push_varint(mut out, b.len())
+            out.append_copy(b)
+        }
+        .Message(m) => {
+            let bytes = encode(h, s, m)
+            if kind != cel.descriptor.GROUP { push_varint(mut out, bytes.len()) }
+            out.append_copy(bytes)
+        }
+        _ => {}
+    }
+}
+
+priv fn push_field(mut out: Vec<u8>, h: cel.value.Heap, s: cel.schema.Schema, number: i32, v: cel.value.Value, kind: i32) {
+    let tag = number.to_u64() << 3
+    push_varint(mut out, tag | layout(kind))
+    push_value(mut out, h, s, v, kind)
+    if kind == cel.descriptor.GROUP { push_varint(mut out, tag | 4) }
+}
+
+/// Writes a message in protobuf's wire format.
+pub fn encode(h: cel.value.Heap, s: cel.schema.Schema, m: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let name = h.messages[m].name.clone()
+    for slot in h.messages[m].slots {
+        let f = s.numbered(name, slot.number) ?? continue
+        match slot.value {
+            .List(i) => {
+                if f.packed && !h.lists[i].is_empty() {
+                    let packed: Vec<u8> = []
+                    for e in h.lists[i] { push_value(mut packed, h, s, e, f.kind) }
+                    push_varint(mut out, slot.number.to_u64() << 3 | 2)
+                    push_varint(mut out, packed.len())
+                    out.append_copy(packed)
+                    continue
+                }
+                for e in h.lists[i] { push_field(mut out, h, s, slot.number, e, f.kind) }
+            }
+            .Map(i) => {
+                let key = s.numbered(f.target, 1) ?? continue
+                let value = s.numbered(f.target, 2) ?? continue
+                for j in 0..h.maps[i].keys.len() {
+                    let entry: Vec<u8> = []
+                    push_field(mut entry, h, s, 1, h.maps[i].keys[j], key.kind)
+                    push_field(mut entry, h, s, 2, h.maps[i].values[j], value.kind)
+                    push_varint(mut out, slot.number.to_u64() << 3 | 2)
+                    push_varint(mut out, entry.len())
+                    out.append_copy(entry)
+                }
+            }
+            _ => push_field(mut out, h, s, slot.number, slot.value, f.kind)
+        }
+    }
+    out
+}
+
+/// Reads one of the messages protobuf itself declares from its wire format.
+/// None of them has groups or packed fields.
+pub fn decode(mut h: cel.value.Heap, s: cel.schema.Schema, name: str, data: [u8]) -> cel.value.Value fails { proto.Error } {
+    let r = proto.Reader.new(data, proto.Options {})?
+    let slots: Vec<cel.value.Slot> = []
+    while r.next(data)? is .Some(at) {
+        let f = s.numbered(name, at.number().to_i32()) ?? continue
+        let v: cel.value.Value = match f.kind {
+            cel.descriptor.DOUBLE => .Double(r.double(data, at)?)
+            cel.descriptor.FLOAT => .Double(r.float(data, at)?.to_f64())
+            cel.descriptor.INT64 => .Int(r.int64(data, at)?)
+            cel.descriptor.INT32 => .Int(r.int32(data, at)?.to_i64())
+            cel.descriptor.ENUM => .Int(r.enum_i32(data, at)?.to_i64())
+            cel.descriptor.UINT64 => .Uint(r.uint64(data, at)?)
+            cel.descriptor.UINT32 => .Uint(r.uint32(data, at)?.to_u64())
+            cel.descriptor.BOOL => .Bool(r.bool(data, at)?)
+            cel.descriptor.STRING => .Text(r.string(data, at)?)
+            cel.descriptor.BYTES => .Bytes(r.bytes(data, at)?)
+            cel.descriptor.MESSAGE => {
+                let inner = r.bytes(data, at)?
+                decode(mut h, s, f.target, inner)?
+            }
+            _ => continue
+        }
+        let place = slots.find_index({ x => x.number == f.number })
+        if f.map {
+            let .Message(entry) = v else { continue }
+            let key: cel.value.Value = .Text("")
+            let value: cel.value.Value = .Null
+            for x in h.messages[entry].slots {
+                if x.number == 1 { key = x.value.clone() } else { value = x.value.clone() }
+            }
+            if value is .Null { value = h.message(cel.value.Message { name: "google.protobuf.Value" }) }
+            if place.is_none() {
+                let map = h.map(cel.value.Entries.new())
+                slots.push(cel.value.Slot { number: f.number, value: map })
+            }
+            if slots[place ?? slots.len() - 1].value is .Map(i) { h.maps[i].set(key, value) ?? {} }
+        } else if f.repeated {
+            if place.is_none() {
+                let list = h.list([])
+                slots.push(cel.value.Slot { number: f.number, value: list })
+            }
+            if slots[place ?? slots.len() - 1].value is .List(i) { h.lists[i].push(v) }
+        } else if place is .Some(i) {
+            slots[i].value = v
+        } else {
+            slots.push(cel.value.Slot { number: f.number, value: v })
+        }
+    }
+    slots.sort_by_key({ x => x.number })
+    h.message(cel.value.Message { name: name.clone(), slots })
+}

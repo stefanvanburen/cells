@@ -1,0 +1,223 @@
+namespace cel.regex
+
+/// The last character of Unicode.
+priv const MAX_CHAR: u32 = 0x10ffff
+
+/// The first and last characters that case folding changes.
+priv const MIN_FOLD: u32 = 0x41
+priv const MAX_FOLD: u32 = 0x1e943
+
+/// The characters from `lo` to `hi`, both included.
+@derive(Copy, Eq)
+priv struct Range {
+    lo: u32
+    hi: u32
+}
+
+/// A class of characters that `\p{...}` names: runs of [CLASS_RUNS], and
+/// those of the characters that fold to one of them.
+priv struct NamedClass {
+    name: str
+    from: u64
+    to: u64
+    /// Equal to `fold_to` if folding adds no characters.
+    fold_from: u64 = 0
+    fold_to: u64 = 0
+    /// Whether the class holds the characters its runs leave out.
+    negated: bool = false
+}
+
+/// The next of the characters that differ from `c` only in case, which come
+/// around to `c` again, or `c` if there are none.
+priv fn next_fold(c: u32) -> u32 {
+    if c < MIN_FOLD || c > MAX_FOLD { return c }
+    let x = c.to_i32()
+    let low: u64 = 0
+    let high = FOLD_RUNS.len() / 3
+    while low < high {
+        let mid = (low + high) / 2
+        if FOLD_RUNS[mid * 3 + 1] < x { low = mid + 1 } else { high = mid }
+    }
+    let first = FOLD_RUNS[low * 3]
+    if x < first { return c }
+    let delta = FOLD_RUNS[low * 3 + 2]
+    if delta != 0 { return (x + delta).to_u32() }
+    if (x - first) % 2 == 0 { c + 1 } else { c - 1 }
+}
+
+/// The least of the characters that differ from `c` only in case.
+priv fn min_fold(c: u32) -> u32 {
+    let least = c
+    let f = next_fold(c)
+    while f != c {
+        if f < least { least = f }
+        f = next_fold(f)
+    }
+    least
+}
+
+/// Adds a range to a class, widening either of its last two ranges if the
+/// range touches it.
+priv fn add_range(mut class: Vec<Range>, lo: u32, hi: u32) {
+    let n = class.len()
+    for back in 1u64..3 {
+        if n < back { break }
+        let r = class[n - back]
+        if lo <= r.hi + 1 && r.lo <= hi + 1 {
+            class[n - back] = Range { lo: std.num.min(lo, r.lo), hi: std.num.max(hi, r.hi) }
+            return
+        }
+    }
+    class.push(Range { lo, hi })
+}
+
+/// Adds a range and the characters that differ from its own only in case.
+priv fn add_folded_range(mut class: Vec<Range>, from: u32, to: u32) {
+    if (from <= MIN_FOLD && to >= MAX_FOLD) || to < MIN_FOLD || from > MAX_FOLD {
+        add_range(mut class, from, to)
+        return
+    }
+    let lo = from
+    let hi = to
+    if lo < MIN_FOLD {
+        add_range(mut class, lo, MIN_FOLD - 1)
+        lo = MIN_FOLD
+    }
+    if hi > MAX_FOLD {
+        add_range(mut class, MAX_FOLD + 1, hi)
+        hi = MAX_FOLD
+    }
+    for c in lo..hi + 1 {
+        add_range(mut class, c, c)
+        let f = next_fold(c)
+        while f != c {
+            add_range(mut class, f, f)
+            f = next_fold(f)
+        }
+    }
+}
+
+priv fn add_class(mut class: Vec<Range>, more: [Range]) {
+    for r in more { add_range(mut class, r.lo, r.hi) }
+}
+
+/// Adds the characters that the clean class `other` leaves out.
+priv fn add_negated_class(mut class: Vec<Range>, other: [Range]) {
+    let next: u32 = 0
+    for r in other {
+        if next < r.lo { add_range(mut class, next, r.lo - 1) }
+        next = r.hi + 1
+    }
+    if next <= MAX_CHAR { add_range(mut class, next, MAX_CHAR) }
+}
+
+/// The class of the characters that the clean class `class` leaves out.
+priv fn negated(class: [Range]) -> Vec<Range> {
+    let out: Vec<Range> = []
+    add_negated_class(mut out, class)
+    out
+}
+
+/// Makes a class clean: its ranges sorted, with a gap between any two.
+priv fn clean(mut class: Vec<Range>) {
+    class.sort_unstable_by { a, b => if a.lo == b.lo { b.hi.cmp(a.hi) } else { a.lo.cmp(b.lo) } }
+    let kept: u64 = 0
+    for i in 0..class.len() {
+        let r = class[i]
+        if kept > 0 && r.lo <= class[kept - 1].hi + 1 {
+            if r.hi > class[kept - 1].hi { class[kept - 1].hi = r.hi }
+        } else {
+            class[kept] = r
+            kept += 1
+        }
+    }
+    class.truncate(kept)
+}
+
+/// The class whose ranges have their first and last characters in `ends`.
+priv fn class_of(ends: str) -> Vec<Range> {
+    let class: Vec<Range> = []
+    let i: u64 = 0
+    while i < ends.len() {
+        class.push(Range { lo: ends.byte(i).to_u32(), hi: ends.byte(i + 1).to_u32() })
+        i += 2
+    }
+    class
+}
+
+/// The class that a backslash and the lowercase letter `letter` stand for.
+priv fn perl_class(letter: u8) -> Option<Vec<Range>> {
+    match letter {
+        'd' => .Some(class_of("09"))
+        's' => .Some(class_of("\t\n\u{c}\r  "))
+        'w' => .Some(class_of("09AZ__az"))
+        _ => .None
+    }
+}
+
+/// The class that `[:name:]` stands for.
+priv fn posix_class(name: str) -> Option<Vec<Range>> {
+    match name {
+        "alnum" => .Some(class_of("09AZaz"))
+        "alpha" => .Some(class_of("AZaz"))
+        "ascii" => .Some(class_of("\u{0}\u{7f}"))
+        "blank" => .Some(class_of("\t\t  "))
+        "cntrl" => .Some(class_of("\u{0}\u{1f}\u{7f}\u{7f}"))
+        "digit" => .Some(class_of("09"))
+        "graph" => .Some(class_of("!~"))
+        "lower" => .Some(class_of("az"))
+        "print" => .Some(class_of(" ~"))
+        "punct" => .Some(class_of("!/:@[`{~"))
+        "space" => .Some(class_of("\t\r  "))
+        "upper" => .Some(class_of("AZ"))
+        "word" => .Some(class_of("09AZ__az"))
+        "xdigit" => .Some(class_of("09AFaf"))
+        _ => .None
+    }
+}
+
+/// Spells the name of a Unicode class with an uppercase letter and then
+/// lowercase ones, leaving out underscores, hyphens and spaces.
+priv fn canonical_name(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '_' || b == '-' || b == ' ' { continue }
+        out.push_byte(if out.is_empty() { std.text.ascii_upper(b) } else { std.text.ascii_lower(b) })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The place in [NAMED_CLASSES] of the class that `\p{name}` stands for.
+priv fn find_named_class(name: str) -> Option<u64> {
+    let wanted = canonical_name(name)
+    let low: u64 = 0
+    let high = NAMED_CLASSES.len()
+    while low < high {
+        let mid = (low + high) / 2
+        match std.text.cmp(NAMED_CLASSES[mid].name, wanted) {
+            .Less => { low = mid + 1 }
+            .Equal => { return .Some(mid) }
+            .Greater => { high = mid }
+        }
+    }
+    .None
+}
+
+/// Adds the characters in some of [CLASS_RUNS] to a class.
+priv fn add_runs(mut class: Vec<Range>, from: u64, to: u64) {
+    for i in from..to {
+        let lo = CLASS_RUNS[i * 3]
+        let hi = CLASS_RUNS[i * 3 + 1]
+        let stride = CLASS_RUNS[i * 3 + 2]
+        if stride == 1 {
+            add_range(mut class, lo, hi)
+        } else {
+            let c = lo
+            while c <= hi {
+                add_range(mut class, c, c)
+                c += stride
+            }
+        }
+    }
+}

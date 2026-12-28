@@ -1,0 +1,149 @@
+# Where a name is used, and which of that binds it.
+$ serve
+> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"initializationOptions":{"extensions":["strings","math","lists","optional","bindings","sets","encoders","comprehensions","regex","network","protos"]}}}
+< {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"completionProvider":{"triggerCharacters":["."],"completionItem":{"labelDetailsSupport":true}},"signatureHelpProvider":{"triggerCharacters":["(",","]},"definitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix"]},"documentFormattingProvider":true,"documentRangeFormattingProvider":{"rangesSupport":true},"renameProvider":{"prepareProvider":true},"foldingRangeProvider":true,"selectionRangeProvider":true,"linkedEditingRangeProvider":true,"semanticTokensProvider":{"legend":{"tokenTypes":["namespace","type","enumMember","variable","property","function","method","macro","keyword","comment","string","number","operator"],"tokenModifiers":["declaration","defaultLibrary"]},"full":true},"inlayHintProvider":true,"workspace":{"textDocumentContent":{"schemes":["cells-proto"]}}},"serverInfo":{"name":"cells","version":"0.9.0"}}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/all_loop_var.cel","languageId":"cel","version":1,"text":"[1, 2, 3].all(x, x > 0)\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/all_loop_var.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":2,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/all_loop_var.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":2,"result":[]}
+> {"jsonrpc":"2.0","id":16,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/all_loop_var.cel"},"position":{"line":0,"character":14}}}
+< {"jsonrpc":"2.0","id":16,"result":[{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}},"kind":3},{"range":{"start":{"line":0,"character":17},"end":{"line":0,"character":18}},"kind":2}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/ascii_near_emoji.cel","languageId":"cel","version":1,"text":"x + \"🎉\" + x"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/ascii_near_emoji.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":11},"end":{"line":0,"character":12}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"}]}}
+> {"jsonrpc":"2.0","id":27,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/ascii_near_emoji.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":27,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":2},{"range":{"start":{"line":0,"character":11},"end":{"line":0,"character":12}},"kind":2}]}
+> {"jsonrpc":"2.0","id":28,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/ascii_near_emoji.cel"},"position":{"line":0,"character":1}}}
+< {"jsonrpc":"2.0","id":28,"result":[]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/ascii_near_emoji_test.cel","languageId":"cel","version":1,"text":"x + \"🎉\" + x"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/ascii_near_emoji_test.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":11},"end":{"line":0,"character":12}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"}]}}
+> {"jsonrpc":"2.0","id":40,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/ascii_near_emoji_test.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":40,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":2},{"range":{"start":{"line":0,"character":11},"end":{"line":0,"character":12}},"kind":2}]}
+> {"jsonrpc":"2.0","id":41,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/ascii_near_emoji_test.cel"},"position":{"line":0,"character":1}}}
+< {"jsonrpc":"2.0","id":41,"result":[]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/builtin_function.cel","languageId":"cel","version":1,"text":"size('hello')\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/builtin_function.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":53,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/builtin_function.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":53,"result":[]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/different_identifier.cel","languageId":"cel","version":1,"text":"a + b + a\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/different_identifier.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'a'"},{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"severity":2,"source":"cells","message":"undeclared reference to 'b'"},{"range":{"start":{"line":0,"character":8},"end":{"line":0,"character":9}},"severity":2,"source":"cells","message":"undeclared reference to 'a'"}]}}
+> {"jsonrpc":"2.0","id":68,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/different_identifier.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":68,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":2},{"range":{"start":{"line":0,"character":8},"end":{"line":0,"character":9}},"kind":2}]}
+> {"jsonrpc":"2.0","id":69,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/different_identifier.cel"},"position":{"line":0,"character":1}}}
+< {"jsonrpc":"2.0","id":69,"result":[]}
+> {"jsonrpc":"2.0","id":72,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/different_identifier.cel"},"position":{"line":0,"character":4}}}
+< {"jsonrpc":"2.0","id":72,"result":[{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"kind":2}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/empty.cel","languageId":"cel","version":1,"text":"\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/empty.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":79,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/empty.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":79,"result":[]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/exists_loop_var.cel","languageId":"cel","version":1,"text":"[1, 2, 3].exists(x, x == 2)\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/exists_loop_var.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":81,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/exists_loop_var.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":81,"result":[]}
+> {"jsonrpc":"2.0","id":98,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/exists_loop_var.cel"},"position":{"line":0,"character":17}}}
+< {"jsonrpc":"2.0","id":98,"result":[{"range":{"start":{"line":0,"character":17},"end":{"line":0,"character":18}},"kind":3},{"range":{"start":{"line":0,"character":20},"end":{"line":0,"character":21}},"kind":2}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/filter_loop_var.cel","languageId":"cel","version":1,"text":"[1, 2, 3].filter(n, n > 1)\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/filter_loop_var.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":110,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/filter_loop_var.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":110,"result":[]}
+> {"jsonrpc":"2.0","id":127,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/filter_loop_var.cel"},"position":{"line":0,"character":17}}}
+< {"jsonrpc":"2.0","id":127,"result":[{"range":{"start":{"line":0,"character":17},"end":{"line":0,"character":18}},"kind":3},{"range":{"start":{"line":0,"character":20},"end":{"line":0,"character":21}},"kind":2}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/loop_var_shadows_variable.cel","languageId":"cel","version":1,"text":"x.map(x, x) + x\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/loop_var_shadows_variable.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"}]}}
+> {"jsonrpc":"2.0","id":138,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/loop_var_shadows_variable.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":138,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":2},{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}},"kind":2}]}
+> {"jsonrpc":"2.0","id":139,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/loop_var_shadows_variable.cel"},"position":{"line":0,"character":1}}}
+< {"jsonrpc":"2.0","id":139,"result":[]}
+> {"jsonrpc":"2.0","id":144,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/loop_var_shadows_variable.cel"},"position":{"line":0,"character":6}}}
+< {"jsonrpc":"2.0","id":144,"result":[{"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":7}},"kind":3},{"range":{"start":{"line":0,"character":9},"end":{"line":0,"character":10}},"kind":2}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/map_loop_var.cel","languageId":"cel","version":1,"text":"[1, 2, 3].map(x, x * 2)\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/map_loop_var.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":155,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/map_loop_var.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":155,"result":[]}
+> {"jsonrpc":"2.0","id":169,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/map_loop_var.cel"},"position":{"line":0,"character":14}}}
+< {"jsonrpc":"2.0","id":169,"result":[{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}},"kind":3},{"range":{"start":{"line":0,"character":17},"end":{"line":0,"character":18}},"kind":2}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/mixed_variables.cel","languageId":"cel","version":1,"text":"x + y + z + x + y\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/mixed_variables.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"severity":2,"source":"cells","message":"undeclared reference to 'y'"},{"range":{"start":{"line":0,"character":8},"end":{"line":0,"character":9}},"severity":2,"source":"cells","message":"undeclared reference to 'z'"},{"range":{"start":{"line":0,"character":12},"end":{"line":0,"character":13}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":16},"end":{"line":0,"character":17}},"severity":2,"source":"cells","message":"undeclared reference to 'y'"}]}}
+> {"jsonrpc":"2.0","id":180,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/mixed_variables.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":180,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":2},{"range":{"start":{"line":0,"character":12},"end":{"line":0,"character":13}},"kind":2}]}
+> {"jsonrpc":"2.0","id":181,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/mixed_variables.cel"},"position":{"line":0,"character":1}}}
+< {"jsonrpc":"2.0","id":181,"result":[]}
+> {"jsonrpc":"2.0","id":184,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/mixed_variables.cel"},"position":{"line":0,"character":4}}}
+< {"jsonrpc":"2.0","id":184,"result":[{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"kind":2},{"range":{"start":{"line":0,"character":16},"end":{"line":0,"character":17}},"kind":2}]}
+> {"jsonrpc":"2.0","id":188,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/mixed_variables.cel"},"position":{"line":0,"character":8}}}
+< {"jsonrpc":"2.0","id":188,"result":[{"range":{"start":{"line":0,"character":8},"end":{"line":0,"character":9}},"kind":2}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/multibyte_before_ident.cel","languageId":"cel","version":1,"text":"'éé' + xy + xy\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/multibyte_before_ident.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":7},"end":{"line":0,"character":9}},"severity":2,"source":"cells","message":"undeclared reference to 'xy'"},{"range":{"start":{"line":0,"character":12},"end":{"line":0,"character":14}},"severity":2,"source":"cells","message":"undeclared reference to 'xy'"}]}}
+> {"jsonrpc":"2.0","id":199,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/multibyte_before_ident.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":199,"result":[]}
+> {"jsonrpc":"2.0","id":206,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/multibyte_before_ident.cel"},"position":{"line":0,"character":7}}}
+< {"jsonrpc":"2.0","id":206,"result":[{"range":{"start":{"line":0,"character":7},"end":{"line":0,"character":9}},"kind":2},{"range":{"start":{"line":0,"character":12},"end":{"line":0,"character":14}},"kind":2}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/multiple_scopes.cel","languageId":"cel","version":1,"text":"[1, 2].map(x, x) + [3, 4].map(x, x)\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/multiple_scopes.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":215,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/multiple_scopes.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":215,"result":[]}
+> {"jsonrpc":"2.0","id":226,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/multiple_scopes.cel"},"position":{"line":0,"character":11}}}
+< {"jsonrpc":"2.0","id":226,"result":[{"range":{"start":{"line":0,"character":11},"end":{"line":0,"character":12}},"kind":3},{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}},"kind":2}]}
+> {"jsonrpc":"2.0","id":245,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/multiple_scopes.cel"},"position":{"line":0,"character":30}}}
+< {"jsonrpc":"2.0","id":245,"result":[{"range":{"start":{"line":0,"character":30},"end":{"line":0,"character":31}},"kind":3},{"range":{"start":{"line":0,"character":33},"end":{"line":0,"character":34}},"kind":2}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/nested_comprehensions.cel","languageId":"cel","version":1,"text":"[[1, 2], [3, 4]].map(row, row.map(x, x * 2))\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/nested_comprehensions.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":252,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/nested_comprehensions.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":252,"result":[]}
+> {"jsonrpc":"2.0","id":273,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/nested_comprehensions.cel"},"position":{"line":0,"character":21}}}
+< {"jsonrpc":"2.0","id":273,"result":[{"range":{"start":{"line":0,"character":21},"end":{"line":0,"character":24}},"kind":3},{"range":{"start":{"line":0,"character":26},"end":{"line":0,"character":29}},"kind":2}]}
+> {"jsonrpc":"2.0","id":286,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/nested_comprehensions.cel"},"position":{"line":0,"character":34}}}
+< {"jsonrpc":"2.0","id":286,"result":[{"range":{"start":{"line":0,"character":34},"end":{"line":0,"character":35}},"kind":3},{"range":{"start":{"line":0,"character":37},"end":{"line":0,"character":38}},"kind":2}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/qualified_name.cel","languageId":"cel","version":1,"text":"google.protobuf.NullValue.NULL_VALUE == 0\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/qualified_name.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":298,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/qualified_name.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":298,"result":[]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/rtl_text.cel","languageId":"cel","version":1,"text":"x + \"مرحبا\" + x\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/rtl_text.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"}]}}
+> {"jsonrpc":"2.0","id":341,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/rtl_text.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":341,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":2},{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}},"kind":2}]}
+> {"jsonrpc":"2.0","id":342,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/rtl_text.cel"},"position":{"line":0,"character":1}}}
+< {"jsonrpc":"2.0","id":342,"result":[]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/shadowed_loop_var.cel","languageId":"cel","version":1,"text":"[[1]].map(x, x.map(x, x))\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/shadowed_loop_var.cel","version":1,"diagnostics":[]}}
+> {"jsonrpc":"2.0","id":358,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/shadowed_loop_var.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":358,"result":[]}
+> {"jsonrpc":"2.0","id":368,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/shadowed_loop_var.cel"},"position":{"line":0,"character":10}}}
+< {"jsonrpc":"2.0","id":368,"result":[{"range":{"start":{"line":0,"character":10},"end":{"line":0,"character":11}},"kind":3},{"range":{"start":{"line":0,"character":13},"end":{"line":0,"character":14}},"kind":2}]}
+> {"jsonrpc":"2.0","id":377,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/shadowed_loop_var.cel"},"position":{"line":0,"character":19}}}
+< {"jsonrpc":"2.0","id":377,"result":[{"range":{"start":{"line":0,"character":19},"end":{"line":0,"character":20}},"kind":3},{"range":{"start":{"line":0,"character":22},"end":{"line":0,"character":23}},"kind":2}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/single_char.cel","languageId":"cel","version":1,"text":"x + x\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/single_char.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"}]}}
+> {"jsonrpc":"2.0","id":385,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/single_char.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":385,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":2},{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"kind":2}]}
+> {"jsonrpc":"2.0","id":386,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/single_char.cel"},"position":{"line":0,"character":1}}}
+< {"jsonrpc":"2.0","id":386,"result":[]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/top_level_multiple.cel","languageId":"cel","version":1,"text":"a > b && a < 10\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/top_level_multiple.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'a'"},{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"severity":2,"source":"cells","message":"undeclared reference to 'b'"},{"range":{"start":{"line":0,"character":9},"end":{"line":0,"character":10}},"severity":2,"source":"cells","message":"undeclared reference to 'a'"}]}}
+> {"jsonrpc":"2.0","id":392,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/top_level_multiple.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":392,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":2},{"range":{"start":{"line":0,"character":9},"end":{"line":0,"character":10}},"kind":2}]}
+> {"jsonrpc":"2.0","id":393,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/top_level_multiple.cel"},"position":{"line":0,"character":1}}}
+< {"jsonrpc":"2.0","id":393,"result":[]}
+> {"jsonrpc":"2.0","id":396,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/top_level_multiple.cel"},"position":{"line":0,"character":4}}}
+< {"jsonrpc":"2.0","id":396,"result":[{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"kind":2}]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/top_level_simple.cel","languageId":"cel","version":1,"text":"x + x + x\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/top_level_simple.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":8},"end":{"line":0,"character":9}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"}]}}
+> {"jsonrpc":"2.0","id":409,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/top_level_simple.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":409,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":2},{"range":{"start":{"line":0,"character":4},"end":{"line":0,"character":5}},"kind":2},{"range":{"start":{"line":0,"character":8},"end":{"line":0,"character":9}},"kind":2}]}
+> {"jsonrpc":"2.0","id":410,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/top_level_simple.cel"},"position":{"line":0,"character":1}}}
+< {"jsonrpc":"2.0","id":410,"result":[]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/underscore_var.cel","languageId":"cel","version":1,"text":"item_count + item_count\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/underscore_var.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":10}},"severity":2,"source":"cells","message":"undeclared reference to 'item_count'"},{"range":{"start":{"line":0,"character":13},"end":{"line":0,"character":23}},"severity":2,"source":"cells","message":"undeclared reference to 'item_count'"}]}}
+> {"jsonrpc":"2.0","id":420,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/underscore_var.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":420,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":10}},"kind":2},{"range":{"start":{"line":0,"character":13},"end":{"line":0,"character":23}},"kind":2}]}
+> {"jsonrpc":"2.0","id":430,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/underscore_var.cel"},"position":{"line":0,"character":10}}}
+< {"jsonrpc":"2.0","id":430,"result":[]}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///document_highlight/unicode_string.cel","languageId":"cel","version":1,"text":"x + \"こんにちは\" + x\n"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///document_highlight/unicode_string.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"},{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}},"severity":2,"source":"cells","message":"undeclared reference to 'x'"}]}}
+> {"jsonrpc":"2.0","id":445,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/unicode_string.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":445,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":2},{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":15}},"kind":2}]}
+> {"jsonrpc":"2.0","id":446,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"file:///document_highlight/unicode_string.cel"},"position":{"line":0,"character":1}}}
+< {"jsonrpc":"2.0","id":446,"result":[]}
+> {"jsonrpc":"2.0","id":462,"method":"shutdown"}
+< {"jsonrpc":"2.0","id":462,"result":null}
+> {"jsonrpc":"2.0","method":"exit"}

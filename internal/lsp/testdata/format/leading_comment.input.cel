@@ -1,2 +1,0 @@
-// Check if all items are positive
-[1,2,3].all(x,  x > 0)

@@ -1,0 +1,106 @@
+# Configurations that change while documents are open.
+file /w/a/cel.yaml "variables:\n  - name: user\n    type_name: string\n    description: Who asks.\n"
+file /w/c/z.cel ""
+$ serve
+> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"workspace":{"inlayHint":{"refreshSupport":true},"semanticTokens":{"refreshSupport":true},"diagnostics":{"refreshSupport":true},"didChangeWatchedFiles":{"dynamicRegistration":true,"relativePatternSupport":true}}}}}
+< {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"completionProvider":{"triggerCharacters":["."],"completionItem":{"labelDetailsSupport":true}},"signatureHelpProvider":{"triggerCharacters":["(",","]},"definitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix"]},"documentFormattingProvider":true,"documentRangeFormattingProvider":{"rangesSupport":true},"renameProvider":{"prepareProvider":true},"foldingRangeProvider":true,"selectionRangeProvider":true,"linkedEditingRangeProvider":true,"semanticTokensProvider":{"legend":{"tokenTypes":["namespace","type","enumMember","variable","property","function","method","macro","keyword","comment","string","number","operator"],"tokenModifiers":["declaration","defaultLibrary"]},"full":true},"inlayHintProvider":true,"workspace":{"textDocumentContent":{"schemes":["cells-proto"]}}},"serverInfo":{"name":"cells","version":"0.9.0"}}}
+> {"jsonrpc":"2.0","method":"initialized","params":{}}
+< {"jsonrpc":"2.0","id":2,"method":"client/registerCapability","params":{"registrations":[{"id":"cells-watched-files","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/cel.yaml"}]}}]}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///w/a/x.cel","languageId":"cel","version":1,"text":"user.size() + acct"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/x.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":18}},"severity":1,"source":"cells","message":"undeclared reference to 'acct'"}]}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///w/a/b/y.cel","languageId":"cel","version":1,"text":"user + 1"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/b/y.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":8}},"severity":1,"source":"cells","message":"found no matching overload for '+' applied to '(string, int)'"}]}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///w/c/z.cel","languageId":"cel","version":1,"text":"user.charAt(0)"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/c/z.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"severity":2,"source":"cells","message":"undeclared reference to 'user'"},{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":11}},"severity":2,"source":"cells","message":"undeclared reference to 'charAt' (enable the `strings` extension)","data":{"extensions":["strings"]}}]}}
+> {"jsonrpc":"2.0","id":2,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///w/a/x.cel"}}}
+< {"jsonrpc":"2.0","id":2,"result":{"kind":"full","items":[{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":18}},"severity":1,"source":"cells","message":"undeclared reference to 'acct'"}]}}
+> {"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///w/a/x.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":3,"result":{"contents":{"kind":"markdown","value":"`user`: `string`\n\nWho asks."},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}}}}
+> {"jsonrpc":"2.0","id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///w/a/x.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":4,"result":[{"uri":"file:///w/a/cel.yaml","range":{"start":{"line":1,"character":10},"end":{"line":1,"character":14}}}]}
+> {"jsonrpc":"2.0","id":5,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///w/a/x.cel"},"range":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}},"context":{"diagnostics":[]}}}
+< {"jsonrpc":"2.0","id":5,"result":[]}
+> {"jsonrpc":"2.0","id":6,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///w/c/z.cel"}}}
+< {"jsonrpc":"2.0","id":6,"result":{"kind":"full","items":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"severity":2,"source":"cells","message":"undeclared reference to 'user'"},{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":11}},"severity":2,"source":"cells","message":"undeclared reference to 'charAt' (enable the `strings` extension)","data":{"extensions":["strings"]}}]}}
+> {"jsonrpc":"2.0","id":7,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///w/c/z.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":7,"result":null}
+> {"jsonrpc":"2.0","id":8,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///w/c/z.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":8,"result":null}
+> {"jsonrpc":"2.0","id":9,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///w/c/z.cel"},"range":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}},"context":{"diagnostics":[]}}}
+< {"jsonrpc":"2.0","id":9,"result":[]}
+file /w/a/cel.yaml "variables:\n  - name: user\n    type_name: int\n    description: Who asks.\n  - name: acct\n    type_name: int\n"
+> {"jsonrpc":"2.0","id":10,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///w/a/b/y.cel"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/x.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":9},"end":{"line":0,"character":18}},"severity":1,"source":"cells","message":"found no matching overload for 'size' applied to 'int.()'"}]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/b/y.cel","version":1,"diagnostics":[]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/c/z.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"severity":2,"source":"cells","message":"undeclared reference to 'user'"},{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":11}},"severity":2,"source":"cells","message":"undeclared reference to 'charAt' (enable the `strings` extension)","data":{"extensions":["strings"]}}]}}
+< {"jsonrpc":"2.0","id":5,"method":"workspace/inlayHint/refresh"}
+< {"jsonrpc":"2.0","id":6,"method":"workspace/semanticTokens/refresh"}
+< {"jsonrpc":"2.0","id":10,"result":{"kind":"full","items":[]}}
+> {"jsonrpc":"2.0","id":11,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///w/a/b/y.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":11,"result":{"contents":{"kind":"markdown","value":"`user`: `int`\n\nWho asks."},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}}}}
+> {"jsonrpc":"2.0","id":12,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///w/a/b/y.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":12,"result":[{"uri":"file:///w/a/cel.yaml","range":{"start":{"line":1,"character":10},"end":{"line":1,"character":14}}}]}
+> {"jsonrpc":"2.0","id":13,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///w/a/b/y.cel"},"range":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}},"context":{"diagnostics":[]}}}
+< {"jsonrpc":"2.0","id":13,"result":[]}
+> {"jsonrpc":"2.0","id":14,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///w/a/x.cel"}}}
+< {"jsonrpc":"2.0","id":14,"result":{"kind":"full","items":[{"range":{"start":{"line":0,"character":9},"end":{"line":0,"character":18}},"severity":1,"source":"cells","message":"found no matching overload for 'size' applied to 'int.()'"}]}}
+file /w/a/cel.yaml "variables: 7"
+> {"jsonrpc":"2.0","id":15,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///w/a/x.cel"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/x.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"severity":1,"source":"cells","message":"/w/a/cel.yaml: yaml: unmarshal errors:\n  line 1: cannot unmarshal !!int `7` into []*env.Variable"}]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/b/y.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"severity":1,"source":"cells","message":"/w/a/cel.yaml: yaml: unmarshal errors:\n  line 1: cannot unmarshal !!int `7` into []*env.Variable"}]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/c/z.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"severity":2,"source":"cells","message":"undeclared reference to 'user'"},{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":11}},"severity":2,"source":"cells","message":"undeclared reference to 'charAt' (enable the `strings` extension)","data":{"extensions":["strings"]}}]}}
+< {"jsonrpc":"2.0","id":12,"method":"workspace/inlayHint/refresh"}
+< {"jsonrpc":"2.0","id":13,"method":"workspace/semanticTokens/refresh"}
+< {"jsonrpc":"2.0","id":15,"result":{"kind":"full","items":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"severity":1,"source":"cells","message":"/w/a/cel.yaml: yaml: unmarshal errors:\n  line 1: cannot unmarshal !!int `7` into []*env.Variable"}]}}
+> {"jsonrpc":"2.0","id":16,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///w/a/x.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":16,"result":null}
+> {"jsonrpc":"2.0","id":17,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///w/a/x.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":17,"result":null}
+> {"jsonrpc":"2.0","id":18,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///w/a/x.cel"},"range":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}},"context":{"diagnostics":[]}}}
+< {"jsonrpc":"2.0","id":18,"result":[]}
+> {"jsonrpc":"2.0","id":19,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///w/a/x.cel"}}}
+< {"jsonrpc":"2.0","id":19,"result":{"kind":"full","items":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"severity":1,"source":"cells","message":"/w/a/cel.yaml: yaml: unmarshal errors:\n  line 1: cannot unmarshal !!int `7` into []*env.Variable"}]}}
+> {"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{"changes":[]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/x.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"severity":1,"source":"cells","message":"/w/a/cel.yaml: yaml: unmarshal errors:\n  line 1: cannot unmarshal !!int `7` into []*env.Variable"}]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/b/y.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"severity":1,"source":"cells","message":"/w/a/cel.yaml: yaml: unmarshal errors:\n  line 1: cannot unmarshal !!int `7` into []*env.Variable"}]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/c/z.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"severity":2,"source":"cells","message":"undeclared reference to 'user'"},{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":11}},"severity":2,"source":"cells","message":"undeclared reference to 'charAt' (enable the `strings` extension)","data":{"extensions":["strings"]}}]}}
+< {"jsonrpc":"2.0","id":28,"method":"workspace/inlayHint/refresh"}
+< {"jsonrpc":"2.0","id":29,"method":"workspace/semanticTokens/refresh"}
+file /w/a/cel.yaml "variables:\n  - name: user\n    type_name: string\n    description: Who asks.\n"
+> {"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{"changes":[]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/x.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":18}},"severity":1,"source":"cells","message":"undeclared reference to 'acct'"}]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/b/y.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":8}},"severity":1,"source":"cells","message":"found no matching overload for '+' applied to '(string, int)'"}]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/c/z.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"severity":2,"source":"cells","message":"undeclared reference to 'user'"},{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":11}},"severity":2,"source":"cells","message":"undeclared reference to 'charAt' (enable the `strings` extension)","data":{"extensions":["strings"]}}]}}
+< {"jsonrpc":"2.0","id":31,"method":"workspace/inlayHint/refresh"}
+< {"jsonrpc":"2.0","id":32,"method":"workspace/semanticTokens/refresh"}
+file /w/c/cel.yaml "extensions:\n  - name: math\n"
+> {"jsonrpc":"2.0","id":20,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///w/c/z.cel"}}}
+< {"jsonrpc":"2.0","id":20,"result":{"kind":"full","items":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"severity":1,"source":"cells","message":"undeclared reference to 'user'"},{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":11}},"severity":1,"source":"cells","message":"undeclared reference to 'charAt' (enable the `strings` extension)","data":{"extensions":["strings"]}}]}}
+> {"jsonrpc":"2.0","id":21,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///w/c/z.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":21,"result":null}
+> {"jsonrpc":"2.0","id":22,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///w/c/z.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":22,"result":null}
+> {"jsonrpc":"2.0","id":23,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///w/c/z.cel"},"range":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}},"context":{"diagnostics":[]}}}
+< {"jsonrpc":"2.0","id":23,"result":[{"title":"Enable the `strings` extension","kind":"quickfix","diagnostics":[{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":11}},"severity":1,"source":"cells","message":"undeclared reference to 'charAt' (enable the `strings` extension)","data":{"extensions":["strings"]}}],"isPreferred":true,"edit":{"changes":{"file:///w/c/cel.yaml":[{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":0}},"newText":"  - name: strings\n"}]}}}]}
+> {"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{"changes":[]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/x.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":18}},"severity":1,"source":"cells","message":"undeclared reference to 'acct'"}]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/b/y.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":8}},"severity":1,"source":"cells","message":"found no matching overload for '+' applied to '(string, int)'"}]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/c/z.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"severity":1,"source":"cells","message":"undeclared reference to 'user'"},{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":11}},"severity":1,"source":"cells","message":"undeclared reference to 'charAt' (enable the `strings` extension)","data":{"extensions":["strings"]}}]}}
+< {"jsonrpc":"2.0","id":34,"method":"workspace/inlayHint/refresh"}
+< {"jsonrpc":"2.0","id":35,"method":"workspace/semanticTokens/refresh"}
+remove /w/a/cel.yaml
+> {"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{"changes":[]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/x.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"severity":2,"source":"cells","message":"undeclared reference to 'user'"},{"range":{"start":{"line":0,"character":14},"end":{"line":0,"character":18}},"severity":2,"source":"cells","message":"undeclared reference to 'acct'"}]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/b/y.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"severity":2,"source":"cells","message":"undeclared reference to 'user'"}]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/c/z.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"severity":1,"source":"cells","message":"undeclared reference to 'user'"},{"range":{"start":{"line":0,"character":5},"end":{"line":0,"character":11}},"severity":1,"source":"cells","message":"undeclared reference to 'charAt' (enable the `strings` extension)","data":{"extensions":["strings"]}}]}}
+< {"jsonrpc":"2.0","id":36,"method":"workspace/inlayHint/refresh"}
+< {"jsonrpc":"2.0","id":37,"method":"workspace/semanticTokens/refresh"}
+> {"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///w/a/x.cel"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/x.cel","diagnostics":[]}}
+> {"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///w/a/b/y.cel"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/a/b/y.cel","diagnostics":[]}}
+> {"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///w/c/z.cel"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///w/c/z.cel","diagnostics":[]}}
+> {"jsonrpc":"2.0","id":24,"method":"shutdown"}
+< {"jsonrpc":"2.0","id":24,"result":null}
+> {"jsonrpc":"2.0","method":"exit"}

@@ -1,0 +1,191 @@
+namespace cel.types
+
+@derive(Copy, Eq, Show)
+pub enum TypeKind {
+    Dyn
+    Any
+    Bool
+    Bytes
+    Double
+    Duration
+    Error
+    Int
+    List
+    Map
+    Null
+    Opaque
+    Text
+    Message
+    Timestamp
+    Type
+    /// A type parameter, such as `T`.
+    Param
+    Uint
+}
+
+/// A CEL type.
+pub struct Type {
+    pub kind: TypeKind
+    /// What an opaque type, message or type parameter is called; empty for the
+    /// types CEL builds in, which [Type.type_name] knows the names of.
+    pub name: str = ""
+    pub params: Vec<Type> = []
+    /// Whether null is a value of the type, as it is of a protobuf wrapper.
+    pub nullable: bool = false
+}
+
+pub fn Type.of(kind: TypeKind) -> Type { Type { kind } }
+
+pub fn Type.list(move elem: Type) -> Type { Type { kind: .List, params: [elem] } }
+
+pub fn Type.map(move key: Type, move value: Type) -> Type { Type { kind: .Map, params: [key, value] } }
+
+pub fn Type.opaque(name: str, move params: Vec<Type>) -> Type {
+    Type { kind: .Opaque, name: name.clone(), params }
+}
+
+pub fn Type.optional(move elem: Type) -> Type { Type.opaque("optional_type", [elem]) }
+
+pub fn Type.param(name: str) -> Type { Type { kind: .Param, name: name.clone() } }
+
+/// The type whose value is the type `of`.
+pub fn Type.type_of(move of: Type) -> Type { Type { kind: .Type, params: [of] } }
+
+pub fn Type.wrapper(kind: TypeKind) -> Type { Type { kind, nullable: true } }
+
+/// The type of the messages called `name`, which for some well-known ones is a
+/// type of CEL's own.
+pub fn Type.message(name: str) -> Type {
+    well_known(name) ?? Type { kind: .Message, name: name.clone() }
+}
+
+/// The CEL type a well-known message converts to.
+pub fn well_known(name: str) -> Option<Type> {
+    let t = match name {
+        "google.protobuf.BoolValue" => Type.wrapper(.Bool)
+        "google.protobuf.BytesValue" => Type.wrapper(.Bytes)
+        "google.protobuf.DoubleValue" | "google.protobuf.FloatValue" => Type.wrapper(.Double)
+        "google.protobuf.Int64Value" | "google.protobuf.Int32Value" => Type.wrapper(.Int)
+        "google.protobuf.UInt64Value" | "google.protobuf.UInt32Value" => Type.wrapper(.Uint)
+        "google.protobuf.StringValue" => Type.wrapper(.Text)
+        "google.protobuf.Any" => Type.of(.Any)
+        "google.protobuf.Duration" => Type.of(.Duration)
+        "google.protobuf.Timestamp" => Type.of(.Timestamp)
+        "google.protobuf.ListValue" => Type.list(Type.of(.Dyn))
+        "google.protobuf.NullValue" => Type.of(.Null)
+        "google.protobuf.Struct" => Type.map(Type.of(.Text), Type.of(.Dyn))
+        "google.protobuf.Value" => Type.of(.Dyn)
+        _ => return .None
+    }
+    .Some(t)
+}
+
+/// The name of the type at run time, without its parameters.
+pub fn Type.type_name(t: Type) -> str {
+    match t.kind {
+        .Dyn => "dyn"
+        .Any => "google.protobuf.Any"
+        .Bool => "bool"
+        .Bytes => "bytes"
+        .Double => "double"
+        .Duration => "google.protobuf.Duration"
+        .Error => "error"
+        .Int => "int"
+        .List => "list"
+        .Map => "map"
+        .Null => "null_type"
+        .Opaque | .Message | .Param => t.name.clone()
+        .Text => "string"
+        .Timestamp => "google.protobuf.Timestamp"
+        .Type => "type"
+        .Uint => "uint"
+    }
+}
+
+/// The type's name as CEL's messages give it.
+pub fn Type.declared_name(t: Type) -> str {
+    if t.nullable { "wrapper(${t.type_name()})" } else { t.type_name() }
+}
+
+/// The type as signatures give it, in which parameters are in angle brackets.
+pub fn Type.show(t: Type) -> str {
+    if t.kind == .Param { return "<${t.name}>" }
+    if t.params.is_empty() { return t.declared_name() }
+    let out = ""
+    for p in t.params {
+        if !out.is_empty() { out.push(", ") }
+        out.push(p.show())
+    }
+    "${t.declared_name()}($out)"
+}
+
+/// The type as CEL's messages give it.
+pub fn Type.format(t: Type) -> str {
+    match t.kind {
+        .Any => return "any"
+        .Duration => return "duration"
+        .Error => return "!error!"
+        .Null => return "null"
+        .Timestamp => return "timestamp"
+        .Param => return t.name.clone()
+        _ => {}
+    }
+    if t.params.is_empty() { return t.declared_name() }
+    "${t.type_name()}(${format_list(t.params)})"
+}
+
+pub fn format_list(types: [Type]) -> str {
+    let out = ""
+    for t in types {
+        if !out.is_empty() { out.push(", ") }
+        out.push(t.format())
+    }
+    out
+}
+
+/// Formats the arguments a function is applied to, the first of which is its
+/// receiver if it is called as a member.
+pub fn format_call(args: [Type], member: bool) -> str {
+    if member { "${args[0].format()}.(${format_list(args[1..args.len()])})" } else { "(${format_list(args)})" }
+}
+
+pub fn Type.is_dyn(t: Type) -> bool { t.kind == .Dyn || t.kind == .Any }
+
+pub fn Type.is_dyn_or_error(t: Type) -> bool { t.is_dyn() || t.kind == .Error }
+
+pub fn Type.is_optional(t: Type) -> bool { t.kind == .Opaque && t.name == "optional_type" }
+
+pub fn Type.accepts_null(t: Type) -> bool { t.nullable || t.is_dyn() || t.kind == .Param || t.kind == .Null }
+
+/// Whether two types are the same apart from whether they accept null.
+/// `param_names` says whether type parameters need the same name to be.
+priv fn same(a: Type, b: Type, param_names: bool) -> bool {
+    if a.kind != b.kind || a.params.len() != b.params.len() { return false }
+    if (param_names || a.kind != .Param) && a.name != b.name { return false }
+    for i in 0..a.params.len() {
+        if !same(a.params[i], b.params[i], param_names) { return false }
+    }
+    true
+}
+
+pub fn Type.is_exactly(a: Type, b: Type) -> bool { same(a, b, true) }
+
+pub fn Type.is_equivalent(a: Type, b: Type) -> bool { same(a, b, false) }
+
+/// Whether a value of type `from` is one of type `to`, where neither has been
+/// inferred.
+pub fn Type.accepts(to: Type, from: Type) -> bool {
+    if to.nullable && from.kind == .Null { return true }
+    if (to.is_dyn() || to.kind == .Param) && from.kind != .Error { return true }
+    if to.kind != from.kind || to.name != from.name || to.params.len() != from.params.len() { return false }
+    for i in 0..to.params.len() {
+        if !to.params[i].accepts(from.params[i]) { return false }
+    }
+    true
+}
+
+/// Adds the names of the type parameters in `t` that `names` lacks.
+pub fn Type.collect_params(t: Type, mut names: Vec<str>) {
+    if t.kind == .Param && !names.contains(t.name) { names.push(t.name.clone()) }
+    for p in t.params { p.collect_params(mut names) }
+}

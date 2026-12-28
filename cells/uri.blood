@@ -1,0 +1,124 @@
+namespace cells
+
+priv fn is_alnum(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+priv fn is_plain(b: u8) -> bool { is_alnum(b) || b == '-' || b == '.' || b == '_' || b == '~' || b == '/' }
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+/// Encodes a path the way editors do, which leaves little else than letters and
+/// digits as they are.
+priv fn encode_path(path: str) -> str {
+    let digits = std.bytes.of_str("0123456789ABCDEF")
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(path) {
+        if is_plain(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(digits[(b / 16).to_u64()])
+            out.push_byte(digits[(b % 16).to_u64()])
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Decodes what is percent-encoded in a text, except for what is not text once
+/// decoded.
+priv fn decode(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < bytes.len() {
+        // The bytes that a run of escapes stands for, or nothing for one that is
+        // malformed.
+        let run: Vec<Option<u8>> = []
+        let at = i
+        while at + 2 < bytes.len() && bytes[at] == '%' && is_alnum(bytes[at + 1]) && is_alnum(bytes[at + 2]) {
+            run.push(if hex_value(bytes[at + 1]) is .Some(hi) && hex_value(bytes[at + 2]) is .Some(lo) { .Some(hi * 16 + lo) } else { .None })
+            at += 3
+        }
+        if run.is_empty() {
+            out.push_byte(bytes[i])
+            i += 1
+            continue
+        }
+        // The longest end of it that is text is decoded.
+        for skipped in 0..run.len() + 1 {
+            let tail: Vec<u8> = []
+            for b in run[skipped..run.len()] {
+                if b is .Some(x) { tail.push(x) }
+            }
+            let is_text = try { std.text.from_utf8(tail)?.len() == run.len() - skipped } catch { _ => false }
+            if is_text {
+                out.push_bytes(bytes[i..i + 3 * skipped])
+                out.push_bytes(tail)
+                break
+            }
+        }
+        i = at
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The scheme, authority and path of a URI, as they are written.
+priv fn split_uri(uri: str) -> (str, str, str) {
+    let end = uri.len()
+    for mark in ["?", "#"] { end = std.num.min(end, uri.find(mark) ?? end) }
+    let rest = uri[0..end].clone()
+    let scheme = ""
+    let colon = rest.find(":") ?? 0
+    if colon > 0 && !rest[0..colon].contains("/") {
+        scheme = rest[0..colon].clone()
+        rest = rest[colon + 1..rest.len()].clone()
+    }
+    if !rest.starts_with("//") { return (scheme, "", rest) }
+    let slash = rest.find_from("/", 2) ?? rest.len()
+    (scheme, rest[2..slash].clone(), rest[slash..rest.len()].clone())
+}
+
+pub const PROTO_SCHEME: str = "cells-proto"
+
+/// The URI of a file whose path starts at the root.
+pub fn file_uri(path: str) -> str { "file://${encode_path(path)}" }
+
+/// The path of the file a URI is that of, if it is one of a file.
+pub fn file_path(uri: str) -> Option<str> {
+    let (scheme, authority, path) = split_uri(uri)
+    if scheme != "file" { return .None }
+    let decoded = decode(path)
+    .Some(if authority.is_empty() || decoded.len() <= 1 { decoded } else { "//${decode(authority)}$decoded" })
+}
+
+/// The URI of the `.proto` file that is written for a name in a descriptor set.
+pub fn proto_uri(name: str) -> str { "$PROTO_SCHEME:/${encode_path(name)}" }
+
+/// The name in a descriptor set that a URI is of, if [proto_uri] made it.
+pub fn proto_name(uri: str) -> Option<str> {
+    let (scheme, _, path) = split_uri(uri)
+    if scheme != PROTO_SCHEME { return .None }
+    let decoded = decode(path)
+    .Some(if decoded.starts_with("/") { decoded[1..decoded.len()].clone() } else { decoded })
+}
+
+test "file paths survive being made URIs" {
+    for (path, uri) in [
+        ("/a/b.cel", "file:///a/b.cel"), ("/a b/ü.cel", "file:///a%20b/%C3%BC.cel"), ("/a:b@c", "file:///a%3Ab%40c")
+        ("/100%/x", "file:///100%25/x")
+    ] {
+        assert file_uri(path) == uri
+        assert file_path(uri) == .Some(path.clone())
+    }
+}
+
+test "escapes that are not text stay" {
+    assert file_path("file:///a%FF") == .Some("/a%FF")
+    assert file_path("file:///a%FF%41") == .Some("/a%FFA")
+    assert file_path("file:///a%zz%4") == .Some("/a%zz%4")
+    assert file_path("untitled:a.cel") == .None
+}

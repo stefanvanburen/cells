@@ -1,0 +1,1043 @@
+namespace cel.regex
+
+/// The height a pattern's tree can have.
+priv const MAX_HEIGHT: u64 = 1000
+
+/// How many instructions a pattern can compile to, about.
+priv const MAX_SIZE: u64 = 3_355_443
+
+/// How many characters the literals and classes of a pattern can have, a
+/// range counting as two.
+priv const MAX_CHARS: u64 = 33_554_432
+
+/// How many copies of a piece of the pattern repetition can make.
+priv const MAX_REPEAT: u64 = 1000
+
+/// Why a pattern is not a regular expression, in the words of Go's regexp
+/// package.
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}
+
+/// What a [Node] matches. Those from `Literal` to `Any` match one character,
+/// if the literal is one character long, and are sorted by complexity. The
+/// last two are only ever on the parser's stack.
+@derive(Copy, Eq, Ord)
+priv enum Op {
+    Empty
+    Literal
+    Class
+    AnyNotNewline
+    Any
+    BeginLine
+    EndLine
+    BeginText
+    EndText
+    WordBoundary
+    NoWordBoundary
+    Capture
+    Star
+    Plus
+    Quest
+    Repeat
+    Concat
+    Alternate
+    LeftParen
+    VerticalBar
+}
+
+/// The settings that `(?flags)` changes.
+@derive(Copy, Eq)
+priv struct Flags {
+    fold_case: bool = false
+    dot_newline: bool = false
+    multi_line: bool = false
+    non_greedy: bool = false
+}
+
+/// A node of a pattern's tree, which refers to others by their index.
+priv struct Node {
+    op: Op
+    flags: Flags = Flags {}
+    subs: Vec<u64> = []
+    /// The characters of a `Literal`.
+    chars: Vec<u32> = []
+    /// The characters of a `Class`.
+    class: Vec<Range> = []
+    /// How often a `Repeat` matches, without a limit if `max` is missing.
+    min: u64 = 0
+    max: Option<u64> = .None
+    /// The number of a `Capture`, or 0 for a `LeftParen` that only groups.
+    group: u64 = 0
+}
+
+/// A pattern's tree.
+priv struct Tree {
+    nodes: Vec<Node>
+    root: u64
+    /// The name of each group, or an empty one. The first group is the whole
+    /// match.
+    group_names: Vec<str>
+}
+
+/// A character of the pattern and the offset after it.
+@derive(Copy)
+priv struct Char {
+    c: u32
+    end: u64
+}
+
+/// How often `{min,max}` repeats, and the offset after it.
+@derive(Copy)
+priv struct Bounds {
+    min: u64
+    max: Option<u64>
+    end: u64
+}
+
+/// The first `len` characters of the literal `node`, which begin an
+/// alternative.
+@derive(Copy)
+priv struct Lead {
+    node: u64 = 0
+    len: u64 = 0
+    fold_case: bool = false
+}
+
+priv struct Parser {
+    pattern: str
+    flags: Flags = Flags {}
+    nodes: Vec<Node> = []
+    /// The nodes to use again before making more, the last one first. The
+    /// limits on a pattern depend on how many nodes it takes.
+    free: Vec<u64> = []
+    stack: Vec<u64> = []
+    group_names: Vec<str> = [""]
+    /// How many characters all nodes had when pushed, a range counting as two.
+    chars: u64 = 0
+    /// The product of all repetitions, which keeps to [MAX_SIZE].
+    repeats: u64 = 1
+    /// How many instructions nodes compile to. It is only filled in once the
+    /// pattern might reach [MAX_SIZE], and it keeps the size of a freed node.
+    sizes: Map<u64, u64> = []
+    sizing: bool = false
+    /// The heights of nodes, once there are [MAX_HEIGHT] of them.
+    heights: Map<u64, u64> = []
+    measuring: bool = false
+}
+
+priv fn syntax_error(what: str, text: str) -> Error { Error { message: "error parsing regexp: $what: `$text`" } }
+
+/// The byte at `at`, or 0 at the end.
+priv fn peek(text: str, at: u64) -> u8 { if at < text.len() { text.byte(at) } else { 0 } }
+
+/// The character at `at`, or U+FFFD at the end.
+priv fn read_char(text: str, at: u64) -> Char {
+    if at >= text.len() { return Char { c: 0xfffd, end: at } }
+    let d = std.text.decode_char(text, at)
+    Char { c: d.c, end: at + d.len }
+}
+
+priv fn is_alnum(c: u32) -> bool { (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }
+
+priv fn hex_value(c: u32) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// Whether a node matches one character.
+priv fn is_single(n: Node) -> bool {
+    (n.op is .Literal && n.chars.len() == 1) || n.op is .Class | .AnyNotNewline | .Any
+}
+
+/// The place of the first character of `wanted` at or after `from`.
+priv fn find_from(text: str, wanted: str, from: u64) -> Option<u64> { (try text.find_from(wanted, from)).ok() }
+
+/// Adds a node, using a freed one if there is any.
+priv fn Parser.add(mut p: Parser, move node: Node) -> u64 {
+    if p.free.try_pop() is .Some(i) {
+        p.nodes[i] = node
+        return i
+    }
+    p.nodes.push(node)
+    p.nodes.len() - 1
+}
+
+priv fn Parser.release(mut p: Parser, i: u64) {
+    let _ = p.heights.remove(i)
+    p.free.push(i)
+}
+
+priv fn Parser.size_of(mut p: Parser, i: u64) -> u64 {
+    if p.sizes.lookup(i) is .Some(size) { return size }
+    p.measure_size(i)
+}
+
+/// Works out how many instructions a node compiles to, about.
+priv fn Parser.measure_size(mut p: Parser, i: u64) -> u64 {
+    let op = p.nodes[i].op
+    let size: u64 = 0
+    if op is .Literal { size = p.nodes[i].chars.len() }
+    for k in 0..p.nodes[i].subs.len() { size += p.size_of(p.nodes[i].subs[k]) }
+    match op {
+        .Capture | .Star => { size += 2 }
+        .Plus | .Quest => { size += 1 }
+        .Alternate => { size += p.nodes[i].subs.len() - 1 }
+        .Repeat => {
+            let min = p.nodes[i].min
+            if p.nodes[i].max is .Some(max) {
+                size = max * size + (max - std.num.min(min, max))
+            } else if min == 0 {
+                size += 2
+            } else {
+                size = 1 + min * size
+            }
+        }
+        _ => {}
+    }
+    size = std.num.max(size, 1)
+    p.sizes.insert(i, size)
+    size
+}
+
+priv fn Parser.check_size(mut p: Parser, i: u64) fails { Error } {
+    if !p.sizing {
+        if p.nodes[i].op is .Repeat {
+            let times = std.num.max(p.nodes[i].max ?? p.nodes[i].min, 1)
+            p.repeats = if times > MAX_SIZE / p.repeats { MAX_SIZE } else { p.repeats * times }
+        }
+        if p.nodes.len() < MAX_SIZE / p.repeats { return }
+        p.sizing = true
+        for k in 0..p.stack.len() { p.check_size(p.stack[k])? }
+    }
+    if p.measure_size(i) > MAX_SIZE { fail syntax_error("expression too large", p.pattern) }
+}
+
+priv fn Parser.height_of(mut p: Parser, i: u64) -> u64 {
+    if p.heights.lookup(i) is .Some(height) { return height }
+    p.measure_height(i)
+}
+
+priv fn Parser.measure_height(mut p: Parser, i: u64) -> u64 {
+    let height: u64 = 1
+    for k in 0..p.nodes[i].subs.len() {
+        height = std.num.max(height, 1 + p.height_of(p.nodes[i].subs[k]))
+    }
+    p.heights.insert(i, height)
+    height
+}
+
+priv fn Parser.check_height(mut p: Parser, i: u64) fails { Error } {
+    if p.nodes.len() < MAX_HEIGHT { return }
+    if !p.measuring {
+        p.measuring = true
+        for k in 0..p.stack.len() { p.check_height(p.stack[k])? }
+    }
+    if p.measure_height(i) > MAX_HEIGHT { fail syntax_error("expression nests too deeply", p.pattern) }
+}
+
+priv fn Parser.check_limits(mut p: Parser, i: u64) fails { Error } {
+    if p.chars > MAX_CHARS { fail syntax_error("expression too large", p.pattern) }
+    p.check_size(i)?
+    p.check_height(i)?
+}
+
+/// The character `c` if a class is only it and the characters that differ
+/// from it in case, and whether there are any of those.
+priv fn as_literal(class: [Range]) -> Option<(u32, bool)> {
+    if class.len() == 0 || class.len() > 2 { return .None }
+    let c = class[0].lo
+    let other = class[class.len() - 1].hi
+    if class.len() == 1 && other == c { return .Some((c, false)) }
+    let pair = if class.len() == 1 { other == c + 1 } else { class[0].hi == c && class[1].lo == other }
+    if pair && next_fold(c) == other && next_fold(other) == c { .Some((c, true)) } else { .None }
+}
+
+/// Pushes a node, or only its character if it is a class of one that can go
+/// in the place of a literal joined to the one before it.
+priv fn Parser.push(mut p: Parser, i: u64) fails { Error } {
+    p.chars += p.nodes[i].chars.len() + 2 * p.nodes[i].class.len()
+    let literal: Option<(u32, bool)> = if p.nodes[i].op is .Class { as_literal(p.nodes[i].class) } else { .None }
+    if literal is .Some((c, fold_case)) {
+        let flags = Flags { fold_case, ..p.flags }
+        if p.join_literals(.Some(c), flags) { return }
+        p.nodes[i] = Node { op: .Literal, flags, chars: [c] }
+    } else {
+        let _ = p.join_literals(.None, p.flags)
+    }
+    p.stack.push(i)
+    p.check_limits(i)?
+}
+
+/// Joins the literals in the top two nodes of the stack. That leaves the top
+/// one over, and `next` goes in it. Reports whether `next` is on the stack.
+priv fn Parser.join_literals(mut p: Parser, next: Option<u32>, flags: Flags) -> bool {
+    let n = p.stack.len()
+    if n < 2 { return false }
+    let top = p.stack[n - 1]
+    let below = p.stack[n - 2]
+    if !(p.nodes[top].op is .Literal) || !(p.nodes[below].op is .Literal) { return false }
+    if p.nodes[top].flags.fold_case != p.nodes[below].flags.fold_case { return false }
+    let chars = std.mem.take(mut p.nodes[top].chars)
+    p.nodes[below].chars.append_copy(chars)
+    if next is .Some(c) {
+        p.nodes[top].chars = [c]
+        p.nodes[top].flags = flags
+        return true
+    }
+    p.stack.truncate(n - 1)
+    p.release(top)
+    false
+}
+
+priv fn Parser.push_literal(mut p: Parser, c: u32) fails { Error } {
+    let c = if p.flags.fold_case { min_fold(c) } else { c }
+    let i = p.add(Node { op: .Literal, flags: p.flags, chars: [c] })
+    p.push(i)?
+}
+
+priv fn Parser.push_op(mut p: Parser, op: Op) fails { Error } {
+    let i = p.add(Node { op, flags: p.flags })
+    p.push(i)?
+}
+
+/// Pushes the start of a group.
+priv fn Parser.open_group(mut p: Parser, name: str) fails { Error } {
+    let i = p.add(Node { op: .LeftParen, flags: p.flags, group: p.group_names.len() })
+    p.group_names.push(name.clone())
+    p.push(i)?
+}
+
+/// Repeats the top node of the stack as the operator at `at`, which ends at
+/// `end`, says to. `last` is the offset of a repetition right before it.
+/// Returns the offset after the operator.
+priv fn Parser.repeat(mut p: Parser, op: Op, min: u64, max: Option<u64>, at: u64, end: u64, last: Option<u64>) -> u64 fails { Error } {
+    let after = end
+    let flags = p.flags
+    if peek(p.pattern, end) == '?' {
+        after += 1
+        flags.non_greedy = !flags.non_greedy
+    }
+    if last is .Some(from) { fail syntax_error("invalid nested repetition operator", p.pattern[from..after]) }
+    let n = p.stack.len()
+    if n == 0 || p.nodes[p.stack[n - 1]].op >= .LeftParen {
+        fail syntax_error("missing argument to repetition operator", p.pattern[at..after])
+    }
+    let i = p.add(Node { op, flags, subs: [p.stack[n - 1]], min, max })
+    p.stack[n - 1] = i
+    p.check_limits(i)?
+    if op is .Repeat && (min >= 2 || (max ?? 0) >= 2) && !p.repeats_at_most(i, MAX_REPEAT) {
+        fail syntax_error("invalid repeat count", p.pattern[at..after])
+    }
+    after
+}
+
+/// Whether the repetitions in a node make at most `n` copies of any piece.
+priv fn Parser.repeats_at_most(p: Parser, i: u64, n: u64) -> bool {
+    let n = n
+    if p.nodes[i].op is .Repeat {
+        let times = p.nodes[i].max ?? p.nodes[i].min
+        if times == 0 && p.nodes[i].max is .Some(_) { return true }
+        if times > n { return false }
+        if times > 0 { n /= times }
+    }
+    for sub in p.nodes[i].subs {
+        if !p.repeats_at_most(sub, n) { return false }
+    }
+    true
+}
+
+/// Takes the nodes above the topmost `(` or `|` off the stack.
+priv fn Parser.take_operands(mut p: Parser) -> Vec<u64> {
+    let from = p.stack.len()
+    while from > 0 && p.nodes[p.stack[from - 1]].op < .LeftParen { from -= 1 }
+    let subs: Vec<u64> = []
+    for k in from..p.stack.len() { subs.push(p.stack[k]) }
+    p.stack.truncate(from)
+    subs
+}
+
+/// Replaces the nodes above the topmost `(` or `|` with their concatenation.
+priv fn Parser.concat(mut p: Parser) fails { Error } {
+    let _ = p.join_literals(.None, p.flags)
+    let subs = p.take_operands()
+    let i = if subs.is_empty() { p.add(Node { op: .Empty }) } else { p.collapse(subs, .Concat)? }
+    p.push(i)?
+}
+
+/// Replaces the nodes above the topmost `(` with their alternation.
+priv fn Parser.alternate(mut p: Parser) fails { Error } {
+    let subs = p.take_operands()
+    p.clean_class(subs[subs.len() - 1])
+    let i = p.collapse(subs, .Alternate)?
+    p.push(i)?
+}
+
+/// Makes the class of a node clean, and a node of its own kind out of it if
+/// it holds every character or every one but the newline.
+priv fn Parser.clean_class(mut p: Parser, i: u64) {
+    if !(p.nodes[i].op is .Class) { return }
+    clean(mut p.nodes[i].class)
+    let class = p.nodes[i].class.view_of()
+    let op: Op = .Class
+    if class.len() == 1 && class[0] == (Range { lo: 0, hi: MAX_CHAR }) { op = .Any }
+    if class.len() == 2 && class[0] == (Range { lo: 0, hi: '\n' - 1 }) && class[1] == (Range { lo: '\n' + 1, hi: MAX_CHAR }) {
+        op = .AnyNotNewline
+    }
+    if op is .Class { return }
+    p.nodes[i].op = op
+    p.nodes[i].class = []
+}
+
+/// Applies `op`, which is `Concat` or `Alternate`, to nodes, taking the
+/// operands of those with the same `op` in their place.
+priv fn Parser.collapse(mut p: Parser, subs: Vec<u64>, op: Op) -> u64 fails { Error } {
+    if subs.len() == 1 { return subs[0] }
+    let i = p.add(Node { op })
+    let all: Vec<u64> = []
+    for sub in subs {
+        if p.nodes[sub].op == op {
+            all.append_copy(p.nodes[sub].subs)
+            p.release(sub)
+        } else {
+            all.push(sub)
+        }
+    }
+    if op is .Alternate {
+        all = p.factor(move all)?
+        if all.len() == 1 {
+            p.release(i)
+            return all[0]
+        }
+    }
+    p.nodes[i].subs = all
+    i
+}
+
+/// Factors common prefixes out of alternatives, and merges single characters
+/// into classes: `ABC|ABD|AEF|BCX|BCY` becomes `A(?:B[CD]|EF)|BC[XY]`.
+priv fn Parser.factor(mut p: Parser, move subs: Vec<u64>) -> Vec<u64> fails { Error } {
+    if subs.len() < 2 { return subs }
+    let factored = p.factor_literals(move subs)?
+    factored = p.factor_classes(move factored)?
+    p.merge_empty(p.merge_singles(factored))
+}
+
+/// Joins a prefix to the alternation of what follows it in `subs[from..to]`.
+priv fn Parser.prefixed(mut p: Parser, prefix: u64, subs: Vec<u64>, from: u64, to: u64) -> u64 fails { Error } {
+    let suffix = p.collapse(subs.slice(from, to), .Alternate)?
+    p.add(Node { op: .Concat, subs: [prefix, suffix] })
+}
+
+priv fn Parser.factor_literals(mut p: Parser, move subs: Vec<u64>) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = []
+    let lead = Lead {}
+    let start: u64 = 0
+    for i in 0..subs.len() + 1 {
+        let next = if i < subs.len() { p.leading_string(subs[i]) } else { Lead {} }
+        let same = p.common_length(lead, next)
+        if same > 0 {
+            lead.len = same
+            continue
+        }
+        if i == start + 1 {
+            out.push(subs[start])
+        } else if i > start {
+            let chars = p.nodes[lead.node].chars.slice(0, lead.len)
+            let prefix = p.add(Node { op: .Literal, flags: Flags { fold_case: lead.fold_case }, chars })
+            for j in start..i {
+                subs[j] = p.remove_leading_string(subs[j], lead.len)
+                p.check_limits(subs[j])?
+            }
+            out.push(p.prefixed(prefix, subs, start, i)?)
+        }
+        start = i
+        lead = next
+    }
+    out
+}
+
+/// Factors out classes and fixed repetitions of one. Doing so for anything
+/// more complex would change which match is preferred.
+priv fn Parser.factor_classes(mut p: Parser, move subs: Vec<u64>) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = []
+    let first: Option<u64> = .None
+    let start: u64 = 0
+    for i in 0..subs.len() + 1 {
+        let next: Option<u64> = if i < subs.len() { p.leading_node(subs[i]) } else { .None }
+        if first is .Some(a) && next is .Some(b) && p.is_factor(a) && p.same_factor(a, b) { continue }
+        if i == start + 1 {
+            out.push(subs[start])
+        } else if first is .Some(prefix) && i > start {
+            for j in start..i {
+                subs[j] = p.remove_leading_node(subs[j], j != start)
+                p.check_limits(subs[j])?
+            }
+            out.push(p.prefixed(prefix, subs, start, i)?)
+        }
+        start = i
+        first = next
+    }
+    out
+}
+
+/// Merges runs of nodes that match one character into classes.
+priv fn Parser.merge_singles(mut p: Parser, subs: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let start: u64 = 0
+    for i in 0..subs.len() + 1 {
+        if i < subs.len() && is_single(p.nodes[subs[i]]) { continue }
+        if i > start {
+            let most = start
+            for j in start + 1..i {
+                if p.is_simpler(subs[most], subs[j]) { most = j }
+            }
+            // The first node takes the place of the most complex one.
+            for j in start + 1..i {
+                let other = if j == most { subs[start] } else { subs[j] }
+                p.merge_single(subs[most], other)
+                p.release(other)
+            }
+            if i > start + 1 { p.clean_class(subs[most]) }
+            out.push(subs[most])
+        }
+        if i < subs.len() { out.push(subs[i]) }
+        start = i + 1
+    }
+    out
+}
+
+/// Leaves one of each run of nodes that match the empty string.
+priv fn Parser.merge_empty(p: Parser, subs: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..subs.len() {
+        if i + 1 < subs.len() && p.nodes[subs[i]].op is .Empty && p.nodes[subs[i + 1]].op is .Empty { continue }
+        out.push(subs[i])
+    }
+    out
+}
+
+/// The literal that a node begins with.
+priv fn Parser.leading_string(p: Parser, i: u64) -> Lead {
+    let node = if p.nodes[i].op is .Concat { p.nodes[i].subs[0] } else { i }
+    if !(p.nodes[node].op is .Literal) { return Lead {} }
+    Lead { node, len: p.nodes[node].chars.len(), fold_case: p.nodes[node].flags.fold_case }
+}
+
+/// How many characters two leads have in common.
+priv fn Parser.common_length(p: Parser, a: Lead, b: Lead) -> u64 {
+    if a.fold_case != b.fold_case { return 0 }
+    let same: u64 = 0
+    while same < a.len && same < b.len && p.nodes[a.node].chars[same] == p.nodes[b.node].chars[same] { same += 1 }
+    same
+}
+
+/// Removes the first `n` characters of the literal that a node begins with.
+/// Returns the node that replaces it.
+priv fn Parser.remove_leading_string(mut p: Parser, i: u64, n: u64) -> u64 {
+    if p.nodes[i].op is .Concat {
+        let first = p.remove_leading_string(p.nodes[i].subs[0], n)
+        if !(p.nodes[first].op is .Empty) { return i }
+        p.release(first)
+        p.nodes[i].subs.drop_front(1)
+        return p.unwrap(i)
+    }
+    p.nodes[i].chars.drop_front(n)
+    if p.nodes[i].chars.is_empty() { p.nodes[i].op = .Empty }
+    i
+}
+
+/// The operand of a concatenation if it has only one, or the concatenation.
+priv fn Parser.unwrap(mut p: Parser, i: u64) -> u64 {
+    if p.nodes[i].subs.len() != 1 { return i }
+    let sub = p.nodes[i].subs[0]
+    p.release(i)
+    sub
+}
+
+/// The node that a node begins with, unless that is empty.
+priv fn Parser.leading_node(p: Parser, i: u64) -> Option<u64> {
+    let first = if p.nodes[i].op is .Concat { p.nodes[i].subs[0] } else { i }
+    if p.nodes[first].op is .Empty { .None } else { .Some(first) }
+}
+
+/// Removes the node that a node begins with, freeing it if `release` is set.
+/// Returns the node that replaces it.
+priv fn Parser.remove_leading_node(mut p: Parser, i: u64, release: bool) -> u64 {
+    if p.nodes[i].op is .Concat {
+        if release { p.release(p.nodes[i].subs[0]) }
+        p.nodes[i].subs.drop_front(1)
+        return p.unwrap(i)
+    }
+    if release { p.release(i) }
+    p.add(Node { op: .Empty })
+}
+
+/// Whether a node is a class or a fixed repetition of one.
+priv fn Parser.is_factor(p: Parser, i: u64) -> bool {
+    let n = p.nodes[i]
+    is_single(n) || (n.op is .Repeat && n.max == .Some(n.min) && is_single(p.nodes[n.subs[0]]))
+}
+
+/// Whether two nodes match the same, given that [Parser.is_factor] holds for
+/// the first.
+priv fn Parser.same_factor(p: Parser, i: u64, j: u64) -> bool {
+    let a = p.nodes[i]
+    let b = p.nodes[j]
+    if a.op != b.op { return false }
+    if a.op is .Repeat {
+        return a.flags.non_greedy == b.flags.non_greedy && a.min == b.min && a.max == b.max && p.same_factor(a.subs[0], b.subs[0])
+    }
+    if a.op is .Any | .AnyNotNewline { return true }
+    a.flags.fold_case == b.flags.fold_case && a.chars == b.chars && a.class == b.class
+}
+
+/// Whether the node `i` is less complex than `j`. Both match one character.
+priv fn Parser.is_simpler(p: Parser, i: u64, j: u64) -> bool {
+    let a = p.nodes[i]
+    let b = p.nodes[j]
+    a.op < b.op || (a.op == b.op && a.class.len() < b.class.len())
+}
+
+/// Whether a node that matches one character matches the newline.
+priv fn Parser.matches_newline(p: Parser, i: u64) -> bool {
+    let n = p.nodes[i]
+    match n.op {
+        .Literal => n.chars[0] == '\n'
+        .Class => n.class.any({ r => r.lo <= '\n' && r.hi >= '\n' })
+        .Any => true
+        _ => false
+    }
+}
+
+priv fn add_literal(mut class: Vec<Range>, c: u32, fold_case: bool) {
+    if fold_case { add_folded_range(mut class, c, c) } else { add_range(mut class, c, c) }
+}
+
+/// Adds what the node `from` matches to the node `to`, which is at least as
+/// complex. Both match one character.
+priv fn Parser.merge_single(mut p: Parser, to: u64, from: u64) {
+    match p.nodes[to].op {
+        .AnyNotNewline => {
+            if p.matches_newline(from) { p.nodes[to].op = .Any }
+        }
+        .Class => {
+            let class = std.mem.take(mut p.nodes[to].class)
+            if p.nodes[from].op is .Literal {
+                add_literal(mut class, p.nodes[from].chars[0], p.nodes[from].flags.fold_case)
+            } else {
+                add_class(mut class, p.nodes[from].class)
+            }
+            p.nodes[to].class = class
+        }
+        .Literal => {
+            let a = p.nodes[to].chars[0]
+            let b = p.nodes[from].chars[0]
+            if a == b && p.nodes[to].flags == p.nodes[from].flags { return }
+            let class: Vec<Range> = []
+            add_literal(mut class, a, p.nodes[to].flags.fold_case)
+            add_literal(mut class, b, p.nodes[from].flags.fold_case)
+            p.nodes[to].op = .Class
+            p.nodes[to].chars = []
+            p.nodes[to].class = class
+        }
+        _ => {}
+    }
+}
+
+/// Moves the node on top of the stack below a `|` that is right under it, or
+/// merges it into the node there if both match one character. Reports whether
+/// there is a `|`.
+priv fn Parser.swap_vertical_bar(mut p: Parser) -> bool {
+    let n = p.stack.len()
+    if n < 2 || !(p.nodes[p.stack[n - 2]].op is .VerticalBar) { return false }
+    if n >= 3 {
+        let top = p.stack[n - 1]
+        let below = p.stack[n - 3]
+        if is_single(p.nodes[top]) && is_single(p.nodes[below]) {
+            let swap = p.nodes[top].op > p.nodes[below].op
+            let to = if swap { top } else { below }
+            let from = if swap { below } else { top }
+            p.stack[n - 3] = to
+            p.merge_single(to, from)
+            p.release(from)
+            p.stack.truncate(n - 1)
+            return true
+        }
+        p.clean_class(below)
+    }
+    p.stack.swap(n - 2, n - 1)
+    true
+}
+
+priv fn Parser.parse_vertical_bar(mut p: Parser) fails { Error } {
+    p.concat()?
+    if !p.swap_vertical_bar() { p.push_op(.VerticalBar)? }
+}
+
+/// Replaces the nodes above the topmost `(` with what they stand for.
+priv fn Parser.close(mut p: Parser) fails { Error } {
+    p.concat()?
+    if p.swap_vertical_bar() { p.stack.truncate(p.stack.len() - 1) }
+    p.alternate()?
+}
+
+priv fn Parser.parse_right_paren(mut p: Parser) fails { Error } {
+    p.close()?
+    let n = p.stack.len()
+    if n < 2 { fail syntax_error("unexpected )", p.pattern) }
+    let inner = p.stack[n - 1]
+    let open = p.stack[n - 2]
+    p.stack.truncate(n - 2)
+    p.flags = p.nodes[open].flags
+    if p.nodes[open].group == 0 {
+        p.push(inner)?
+    } else {
+        p.nodes[open].op = .Capture
+        p.nodes[open].subs = [inner]
+        p.push(open)?
+    }
+}
+
+/// Reads a number without leading zeros, and as at most 100,000,000.
+priv fn Parser.parse_number(p: Parser, at: u64) -> Option<(u64, u64)> {
+    let first = peek(p.pattern, at)
+    if !std.text.is_ascii_digit(first) { return .None }
+    if first == '0' && std.text.is_ascii_digit(peek(p.pattern, at + 1)) { return .None }
+    let value: u64 = 0
+    let end = at
+    while std.text.is_ascii_digit(peek(p.pattern, end)) {
+        value = std.num.min(value * 10 + (peek(p.pattern, end) - '0').to_u64(), 100_000_000)
+        end += 1
+    }
+    .Some((value, end))
+}
+
+/// Reads `{min}`, `{min,}` or `{min,max}`. Anything else is not a repetition.
+priv fn Parser.parse_bounds(p: Parser, at: u64) -> Option<Bounds> {
+    let .Some((min, end)) = p.parse_number(at + 1) else { return .None }
+    let max = Option<u64>.Some(min)
+    let end = end
+    if peek(p.pattern, end) == ',' {
+        end += 1
+        max = .None
+        if peek(p.pattern, end) != '}' {
+            let .Some((value, after)) = p.parse_number(end) else { return .None }
+            max = .Some(value)
+            end = after
+        }
+    }
+    if peek(p.pattern, end) != '}' { return .None }
+    .Some(Bounds { min, max, end: end + 1 })
+}
+
+/// Reads what starts with `(?`: a named group, or flags that hold for a group
+/// or for the rest of the group they are in.
+priv fn Parser.parse_flags(mut p: Parser, at: u64) -> u64 fails { Error } {
+    let name_at: u64 = 0
+    if peek(p.pattern, at + 2) == 'P' && peek(p.pattern, at + 3) == '<' && p.pattern.len() > at + 4 { name_at = at + 4 }
+    if peek(p.pattern, at + 2) == '<' && p.pattern.len() > at + 3 { name_at = at + 3 }
+    if name_at > 0 {
+        let .Some(end) = find_from(p.pattern, ">", at) else {
+            fail syntax_error("invalid named capture", p.pattern[at..])
+        }
+        let name = p.pattern[name_at..end].clone()
+        if !is_group_name(name) {
+            fail syntax_error("invalid named capture", p.pattern[at..end + 1])
+        }
+        p.open_group(name)?
+        return end + 1
+    }
+
+    let flags = p.flags
+    let on = true
+    let saw_flag = false
+    let end = at + 2
+    while end < p.pattern.len() {
+        let next = read_char(p.pattern, end)
+        end = next.end
+        match next.c {
+            'i' => { flags.fold_case = on; saw_flag = true }
+            'm' => { flags.multi_line = on; saw_flag = true }
+            's' => { flags.dot_newline = on; saw_flag = true }
+            'U' => { flags.non_greedy = on; saw_flag = true }
+            '-' => {
+                if !on { break }
+                on = false
+                saw_flag = false
+            }
+            ':' | ')' => {
+                if !on && !saw_flag { break }
+                if next.c == ':' { p.push_op(.LeftParen)? }
+                p.flags = flags
+                return end
+            }
+            _ => { break }
+        }
+    }
+    fail syntax_error("invalid or unsupported Perl syntax", p.pattern[at..end])
+}
+
+/// Reads the digits of a hexadecimal escape, which start at `at`.
+priv fn Parser.parse_hex(p: Parser, at: u64) -> Result<Char, u64> {
+    if at >= p.pattern.len() { return .Err(at) }
+    let next = read_char(p.pattern, at)
+    if next.c != '{' {
+        let second = read_char(p.pattern, next.end)
+        let .Some(high) = hex_value(next.c) else { return .Err(second.end) }
+        let .Some(low) = hex_value(second.c) else { return .Err(second.end) }
+        return .Ok(Char { c: high * 16 + low, end: second.end })
+    }
+    let value: u32 = 0
+    let digits = next.end
+    let end = digits
+    while end < p.pattern.len() {
+        let from = end
+        let next = read_char(p.pattern, end)
+        end = next.end
+        if next.c == '}' {
+            if from == digits { return .Err(end) }
+            return .Ok(Char { c: value, end })
+        }
+        let .Some(digit) = hex_value(next.c) else { return .Err(end) }
+        value = value * 16 + digit
+        if value > MAX_CHAR { return .Err(end) }
+    }
+    .Err(end)
+}
+
+/// Reads an escape sequence that stands for one character.
+priv fn Parser.parse_escape(p: Parser, at: u64) -> Char fails { Error } {
+    if at + 1 >= p.pattern.len() { fail syntax_error("trailing backslash at end of expression", "") }
+    let next = read_char(p.pattern, at + 1)
+    let end = next.end
+    match next.c {
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' => {
+            let is_octal: fn(u8) -> bool = { b => b >= '0' && b <= '7' }
+            if next.c == '0' || is_octal(peek(p.pattern, end)) {
+                let value = next.c - '0'
+                while end < at + 4 && is_octal(peek(p.pattern, end)) {
+                    value = value * 8 + (peek(p.pattern, end) - '0').to_u32()
+                    end += 1
+                }
+                return Char { c: value, end }
+            }
+        }
+        'x' => {
+            match p.parse_hex(end) {
+                .Ok(char) => { return char }
+                .Err(bad) => { end = bad }
+            }
+        }
+        'a' => { return Char { c: 7, end } }
+        'f' => { return Char { c: 12, end } }
+        'n' => { return Char { c: '\n', end } }
+        'r' => { return Char { c: '\r', end } }
+        't' => { return Char { c: '\t', end } }
+        'v' => { return Char { c: 11, end } }
+        _ => {
+            if next.c < 0x80 && !is_alnum(next.c) { return next }
+        }
+    }
+    fail syntax_error("invalid escape sequence", p.pattern[at..end])
+}
+
+/// Adds the class `group`, or what it leaves out, to `class`.
+priv fn Parser.add_group(p: Parser, mut class: Vec<Range>, group: Vec<Range>, negate: bool) {
+    let folded: Vec<Range> = []
+    if p.flags.fold_case {
+        for r in group { add_folded_range(mut folded, r.lo, r.hi) }
+        clean(mut folded)
+    }
+    let all = if p.flags.fold_case { folded.view_of() } else { group.view_of() }
+    if negate { add_negated_class(mut class, all) } else { add_class(mut class, all) }
+}
+
+/// Adds the class at `at` to `class` and returns the offset after it, if it
+/// is a class like `\d`.
+priv fn Parser.parse_perl_class(p: Parser, at: u64, mut class: Vec<Range>) -> Option<u64> {
+    if peek(p.pattern, at) != '\\' { return .None }
+    let letter = peek(p.pattern, at + 1)
+    let .Some(group) = perl_class(std.text.ascii_lower(letter)) else { return .None }
+    p.add_group(mut class, group, std.text.is_ascii_upper(letter))
+    .Some(at + 2)
+}
+
+/// Adds the class at `at` to `class` and returns the offset after it, if it
+/// is a class like `[:alnum:]`.
+priv fn Parser.parse_posix_class(p: Parser, at: u64, mut class: Vec<Range>) -> Option<u64> fails { Error } {
+    if peek(p.pattern, at) != '[' || peek(p.pattern, at + 1) != ':' { return .None }
+    let .Some(end) = find_from(p.pattern, ":]", at + 2) else { return .None }
+    let negate = peek(p.pattern, at + 2) == '^'
+    let .Some(group) = posix_class(p.pattern[(if negate { at + 3 } else { at + 2 })..end]) else {
+        fail syntax_error("invalid character class range", p.pattern[at..end + 2])
+    }
+    p.add_group(mut class, group, negate)
+    .Some(end + 2)
+}
+
+/// Adds the class at `at` to `class` and returns the offset after it, if it
+/// is a class like `\pL` or `\p{Greek}`.
+priv fn Parser.parse_unicode_class(p: Parser, at: u64, mut class: Vec<Range>) -> Option<u64> fails { Error } {
+    let letter = peek(p.pattern, at + 1)
+    if peek(p.pattern, at) != '\\' || (letter != 'p' && letter != 'P') { return .None }
+    let name_at = at + 2
+    let next = read_char(p.pattern, name_at)
+    let name_end = next.end
+    let end = next.end
+    if next.c == '{' {
+        let .Some(close) = find_from(p.pattern, "}", at) else {
+            fail syntax_error("invalid character class range", p.pattern[at..])
+        }
+        name_at += 1
+        name_end = close
+        end = close + 1
+    }
+    let negate = letter == 'P'
+    if name_at < name_end && peek(p.pattern, name_at) == '^' {
+        negate = !negate
+        name_at += 1
+    }
+    let .Some(k) = find_named_class(p.pattern[name_at..name_end]) else {
+        fail syntax_error("invalid character class range", p.pattern[at..end])
+    }
+    let named = NAMED_CLASSES[k]
+    if named.negated { negate = !negate }
+    let group: Vec<Range> = []
+    add_runs(mut group, named.from, named.to)
+    if p.flags.fold_case && named.fold_from < named.fold_to {
+        add_runs(mut group, named.fold_from, named.fold_to)
+        clean(mut group)
+    }
+    if negate { add_negated_class(mut class, group) } else { add_class(mut class, group) }
+    .Some(end)
+}
+
+/// Reads a character of the class that starts at `start`.
+priv fn Parser.parse_class_char(p: Parser, at: u64, start: u64) -> Char fails { Error } {
+    if at >= p.pattern.len() { fail syntax_error("missing closing ]", p.pattern[start..]) }
+    if peek(p.pattern, at) == '\\' { p.parse_escape(at)? } else { read_char(p.pattern, at) }
+}
+
+/// Pushes the class in brackets at `start` and returns the offset after it.
+priv fn Parser.parse_class(mut p: Parser, start: u64) -> u64 fails { Error } {
+    let node = p.add(Node { op: .Class, flags: p.flags })
+    let class: Vec<Range> = []
+    let at = start + 1
+    let negate = peek(p.pattern, at) == '^'
+    if negate { at += 1 }
+    let first = at
+    while at == first || peek(p.pattern, at) != ']' {
+        if p.parse_posix_class(at, mut class)? is .Some(end) { at = end; continue }
+        if p.parse_unicode_class(at, mut class)? is .Some(end) { at = end; continue }
+        if p.parse_perl_class(at, mut class) is .Some(end) { at = end; continue }
+        let lo = p.parse_class_char(at, start)?
+        let hi = lo
+        if peek(p.pattern, lo.end) == '-' && lo.end + 1 < p.pattern.len() && peek(p.pattern, lo.end + 1) != ']' {
+            hi = p.parse_class_char(lo.end + 1, start)?
+            if hi.c < lo.c { fail syntax_error("invalid character class range", p.pattern[at..hi.end]) }
+        }
+        if p.flags.fold_case { add_folded_range(mut class, lo.c, hi.c) } else { add_range(mut class, lo.c, hi.c) }
+        at = hi.end
+    }
+    clean(mut class)
+    p.nodes[node].class = if negate { negated(class) } else { class }
+    p.push(node)?
+    at + 1
+}
+
+/// Reads what starts with a backslash and returns the offset after it.
+priv fn Parser.parse_backslash(mut p: Parser, at: u64) -> u64 fails { Error } {
+    match peek(p.pattern, at + 1) {
+        'A' => { p.push_op(.BeginText)?; return at + 2 }
+        'b' => { p.push_op(.WordBoundary)?; return at + 2 }
+        'B' => { p.push_op(.NoWordBoundary)?; return at + 2 }
+        'z' => { p.push_op(.EndText)?; return at + 2 }
+        'C' => { fail syntax_error("invalid escape sequence", p.pattern[at..at + 2]) }
+        'Q' => {
+            let close = find_from(p.pattern, "\\E", at + 2)
+            let end = close ?? p.pattern.len()
+            let i = at + 2
+            while i < end {
+                let next = read_char(p.pattern, i)
+                p.push_literal(next.c)?
+                i = next.end
+            }
+            return if close is .Some(_) { end + 2 } else { end }
+        }
+        _ => {}
+    }
+    let node = p.add(Node { op: .Class, flags: p.flags })
+    let class: Vec<Range> = []
+    let end = p.parse_unicode_class(at, mut class)?
+    if end is .None { end = p.parse_perl_class(at, mut class) }
+    if end is .Some(after) {
+        p.nodes[node].class = class
+        p.push(node)?
+        return after
+    }
+    p.release(node)
+    let escaped = p.parse_escape(at)?
+    p.push_literal(escaped.c)?
+    escaped.end
+}
+
+/// Parses a regular expression in the syntax of Go's regexp package.
+priv fn parse(pattern: str) -> Tree fails { Error } {
+    let p = Parser { pattern: pattern.clone() }
+    let at: u64 = 0
+    let last: Option<u64> = .None
+    while at < pattern.len() {
+        let start = at
+        let repeated = false
+        at += 1
+        match pattern.byte(start) {
+            '(' => {
+                if peek(pattern, at) == '?' { at = p.parse_flags(start)? } else { p.open_group("")? }
+            }
+            '|' => p.parse_vertical_bar()?
+            ')' => p.parse_right_paren()?
+            '^' => p.push_op(if p.flags.multi_line { .BeginLine } else { .BeginText })?
+            '$' => p.push_op(if p.flags.multi_line { .EndLine } else { .EndText })?
+            '.' => p.push_op(if p.flags.dot_newline { .Any } else { .AnyNotNewline })?
+            '[' => { at = p.parse_class(start)? }
+            '*' => { at = p.repeat(.Star, 0, .None, start, at, last)?; repeated = true }
+            '+' => { at = p.repeat(.Plus, 0, .None, start, at, last)?; repeated = true }
+            '?' => { at = p.repeat(.Quest, 0, .None, start, at, last)?; repeated = true }
+            '{' => {
+                if p.parse_bounds(start) is .Some(b) {
+                    let max = b.max ?? b.min
+                    if b.min > MAX_REPEAT || max > MAX_REPEAT || b.min > max {
+                        fail syntax_error("invalid repeat count", pattern[start..b.end])
+                    }
+                    at = p.repeat(.Repeat, b.min, b.max, start, b.end, last)?
+                    repeated = true
+                } else {
+                    p.push_literal('{')?
+                }
+            }
+            '\\' => { at = p.parse_backslash(start)? }
+            _ => {
+                let next = read_char(pattern, start)
+                p.push_literal(next.c)?
+                at = next.end
+            }
+        }
+        last = if repeated { .Some(start) } else { .None }
+    }
+    p.close()?
+    if p.stack.len() != 1 { fail syntax_error("missing closing )", pattern) }
+    let root = p.stack[0]
+    Tree { nodes: std.mem.take(mut p.nodes), root, group_names: std.mem.take(mut p.group_names) }
+}
+
+priv fn is_group_name(name: str) -> bool {
+    for i in 0..name.len() {
+        let x = name.byte(i).to_u32()
+        if !is_alnum(x) && x != '_' { return false }
+    }
+    !name.is_empty()
+}

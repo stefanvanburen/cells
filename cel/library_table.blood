@@ -1,0 +1,936 @@
+namespace cel.library
+
+/// Every function, macro and constant of the libraries, a line at a time:
+///
+/// - `L name` starts a library.
+/// - `V name type value` declares a constant.
+/// - `M since name args style` declares a macro, which is a member if `style`
+///   is `M`. `since` is the first version of the library to have it, and `args`
+///   is -1 for any number of them.
+/// - `F name` starts a function; `F name -` one that cannot be referred to.
+/// - `O since id style result args…` declares an overload; `O*` one that accepts
+///   arguments that failed to evaluate.
+/// - `D` and `E` give the documentation of what came before and an example of
+///   it, and `+` adds a line to either.
+priv const TABLE: str = r#"L stdlib
+M 0 has 1 F
+D check a protocol buffer message for the presence of a field, or check a map
++ for the presence of a string key.
++ Only map accesses using the select notation are supported.
+E // true if the 'address' field exists in the 'user' message
++ has(user.address)
+E // test whether the 'key_name' is set on the map which defines it
++ has({'key_name': 'value'}.key_name) // true
+E // test whether the 'id' field is set to a non-default value on the Expr{} message literal
++ has(Expr{}.id) // false
+M 0 all 2 M
+D tests whether all elements in the input list or all keys in a map
++ satisfy the given predicate. The all macro behaves in a manner consistent with
++ the Logical AND operator including in how it absorbs errors and short-circuits.
+E [1, 2, 3].all(x, x > 0) // true
+E [1, 2, 0].all(x, x > 0) // false
+E ['apple', 'banana', 'cherry'].all(fruit, fruit.size() > 3) // true
+E [3.14, 2.71, 1.61].all(num, num < 3.0) // false
+E {'a': 1, 'b': 2, 'c': 3}.all(key, key != 'b') // false
+E // an empty list or map as the range will result in a trivially true result
++ [].all(x, x > 0) // true
+M 0 exists 2 M
+D tests whether any value in the list or any key in the map
++ satisfies the predicate expression. The exists macro behaves in a manner
++ consistent with the Logical OR operator including in how it absorbs errors and
++ short-circuits.
+E [1, 2, 3].exists(i, i % 2 != 0) // true
+E [0, -1, 5].exists(num, num < 0) // true
+E {'x': 'foo', 'y': 'bar'}.exists(key, key.startsWith('z')) // false
+E // an empty list or map as the range will result in a trivially false result
++ [].exists(i, i > 0) // false
+E // test whether a key name equalling 'iss' exists in the map and the
++ // value contains the substring 'cel.dev'
++ // tokens = {'sub': 'me', 'iss': 'https://issuer.cel.dev'}
++ tokens.exists(k, k == 'iss' && tokens[k].contains('cel.dev'))
+M 0 exists_one 2 M
+D tests whether exactly one list element or map key satisfies
++ the predicate expression. This macro does not short-circuit in order to remain
++ consistent with logical operators being the only operators which can absorb
++ errors within CEL.
+E [1, 2, 2].exists_one(i, i < 2) // true
+E {'a': 'hello', 'aa': 'hellohello'}.exists_one(k, k.startsWith('a')) // false
+E [1, 2, 3, 4].exists_one(num, num % 2 == 0) // false
+E // ensure exactly one key in the map ends in @acme.co
++ {'wiley@acme.co': 'coyote', 'aa@milne.co': 'bear'}.exists_one(k, k.endsWith('@acme.co')) // true
+M 0 map 2 M
+D the three-argument form of map transforms all elements in the input range.
+E [1, 2, 3].map(x, x * 2) // [2, 4, 6]
+E [5, 10, 15].map(x, x / 5) // [1, 2, 3]
+E ['apple', 'banana'].map(fruit, fruit.upperAscii()) // ['APPLE', 'BANANA']
+E // Combine all map key-value pairs into a list
++ {'hi': 'you', 'howzit': 'bruv'}.map(k,
++     k + ":" + {'hi': 'you', 'howzit': 'bruv'}[k]) // ['hi:you', 'howzit:bruv']
+M 0 map 3 M
+D the four-argument form of the map transforms only elements which satisfy
++ the predicate which is equivalent to chaining the filter and three-argument
++ map macros together.
+E // multiply only numbers divisible two, by 2
++ [1, 2, 3, 4].map(num, num % 2 == 0, num * 2) // [4, 8]
+M 0 filter 2 M
+D returns a list containing only the elements from the input list
++ that satisfy the given predicate
+E [1, 2, 3].filter(x, x > 1) // [2, 3]
+E ['cat', 'dog', 'bird', 'fish'].filter(pet, pet.size() == 3) // ['cat', 'dog']
+E [{'a': 10, 'b': 5, 'c': 20}].map(m, m.filter(key, m[key] > 10)) // [['c']]
+E // filter a list to select only emails with the @cel.dev suffix
++ ['alice@buf.io', 'tristan@cel.dev'].filter(v, v.endsWith('@cel.dev')) // ['tristan@cel.dev']
+E // filter a map into a list, selecting only the values for keys that start with 'http-auth'
++ {'http-auth-agent': 'secret', 'user-agent': 'mozilla'}.filter(k,
++      k.startsWith('http-auth')) // ['secret']
+F !_
+D logically negate a boolean value.
+O 0 logical_not F bool bool
+E !true // false
++ !false // true
++ !error // error
+F -_
+D negate a numeric value
+O 0 negate_double F double double
+E -(3.14) // -3.14
+O 0 negate_int64 F int int
+E -(5) // -5
+F @in
+D test whether a value exists in a list, or a key exists in a map
+O 0 in_list F bool ~A list(~A)
+E 2 in [1, 2, 3] // true
++ "a" in ["b", "c"] // false
+O 0 in_map F bool ~A map(~A,~B)
+E 'key1' in {'key1': 'value1', 'key2': 'value2'} // true
++ 3 in {1: "one", 2: "two"} // false
+F @not_strictly_false
+O* 0 not_strictly_false F bool bool
+F _!=_
+D compare two values of the same type for inequality
+O 0 not_equals F bool ~A ~A
+E 1 != 2     // true
++ "a" != "a" // false
++ 3.0 != 3.1 // true
+F _%_
+D compute the modulus of one integer into another
+O 0 modulo_int64 F int int int
+E 3 % 2 // 1
+O 0 modulo_uint64 F uint uint uint
+E 6u % 3u // 0u
+F _&&_
+D logically AND two boolean values. Errors and unknown values
++ are valid inputs and will not halt evaluation.
+O* 0 logical_and F bool bool bool
+E true && true   // true
++ true && false  // false
++ error && true  // error
++ error && false // false
+F _*_
+D multiply two numbers
+O 0 multiply_double F double double double
+E 3.5 * 40.0 // 140.0
+O 0 multiply_int64 F int int int
+E -2 * 6 // -12
+O 0 multiply_uint64 F uint uint uint
+E 13u * 3u // 39u
+F _+_
+D adds two numeric values or concatenates two strings, bytes,
++ or lists.
+O 0 add_bytes F bytes bytes bytes
+E b'hi' + bytes('ya') // b'hiya'
+O 0 add_double F double double double
+E 3.14 + 1.59 // 4.73
+O 0 add_duration_duration F duration duration duration
+E duration('1m') + duration('1s') // duration('1m1s')
+O 0 add_duration_timestamp F timestamp duration timestamp
+E duration('24h') + timestamp('2023-01-01T00:00:00Z') // timestamp('2023-01-02T00:00:00Z')
+O 0 add_timestamp_duration F timestamp timestamp duration
+E timestamp('2023-01-01T00:00:00Z') + duration('24h1m2s') // timestamp('2023-01-02T00:01:02Z')
+O 0 add_int64 F int int int
+E 1 + 2 // 3
+O 0 add_list F list(~A) list(~A) list(~A)
+E [1] + [2, 3] // [1, 2, 3]
+O 0 add_string F string string string
+E "Hello, " + "world!" // "Hello, world!"
+O 0 add_uint64 F uint uint uint
+E 22u + 33u // 55u
+F _-_
+D subtract two numbers, or two time-related values
+O 0 subtract_double F double double double
+E 10.5 - 2.0 // 8.5
+O 0 subtract_duration_duration F duration duration duration
+E duration('1m') - duration('1s') // duration('59s')
+O 0 subtract_int64 F int int int
+E 5 - 3 // 2
+O 0 subtract_timestamp_duration F timestamp timestamp duration
+E timestamp('2023-01-10T12:00:00Z')
++   - duration('12h') // timestamp('2023-01-10T00:00:00Z')
+O 0 subtract_timestamp_timestamp F duration timestamp timestamp
+E timestamp('2023-01-10T12:00:00Z')
++   - timestamp('2023-01-10T00:00:00Z') // duration('12h')
+O 0 subtract_uint64 F uint uint uint
+E // the subtraction result must be positive, otherwise an overflow
++ // error is generated.
++ 42u - 3u // 39u
+F _/_
+D divide two numbers
+O 0 divide_double F double double double
+E 7.0 / 2.0 // 3.5
+O 0 divide_int64 F int int int
+E 10 / 2 // 5
+O 0 divide_uint64 F uint uint uint
+E 42u / 2u // 21u
+F _<=_
+D compare two values and return true if the first value is
++ less than or equal to the second
+O 0 less_equals_bool F bool bool bool
+E false <= true // true
+O 0 less_equals_int64 F bool int int
+E -2 <= 3 // true
+O 0 less_equals_int64_double F bool int double
+E 1 <= 1.1 // true
+O 0 less_equals_int64_uint64 F bool int uint
+E 1 <= 2u // true
++ -1 <= 0u // true
+O 0 less_equals_uint64 F bool uint uint
+E 1u <= 2u // true
+O 0 less_equals_uint64_double F bool uint double
+E 1u <= 1.0 // true
++ 1u <= 1.1 // true
+O 0 less_equals_uint64_int64 F bool uint int
+E 1u <= 23 // true
+O 0 less_equals_double F bool double double
+E 2.0 <= 2.4 // true
+O 0 less_equals_double_int64 F bool double int
+E 2.1 <= 3 // true
+O 0 less_equals_double_uint64 F bool double uint
+E 2.0 <= 2u // true
++ -1.0 <= 1u // true
+O 0 less_equals_string F bool string string
+E 'a' <= 'b' // true
++ 'a' <= 'a' // true
++ 'cat' <= 'cab' // false
+O 0 less_equals_bytes F bool bytes bytes
+E b'hello' <= b'world' // true
+O 0 less_equals_timestamp F bool timestamp timestamp
+E timestamp('2001-01-01T02:03:04Z') <= timestamp('2002-02-02T02:03:04Z') // true
+O 0 less_equals_duration F bool duration duration
+E duration('1ms') <= duration('1s') // true
+F _<_
+D compare two values and return true if the first value is
++ less than the second
+O 0 less_bool F bool bool bool
+E false < true // true
+O 0 less_int64 F bool int int
+E -2 < 3 // true
++ 1 < 0 // false
+O 0 less_int64_double F bool int double
+E 1 < 1.1 // true
+O 0 less_int64_uint64 F bool int uint
+E 1 < 2u // true
+O 0 less_uint64 F bool uint uint
+E 1u < 2u // true
+O 0 less_uint64_double F bool uint double
+E 1u < 0.9 // false
+O 0 less_uint64_int64 F bool uint int
+E 1u < 23 // true
++ 1u < -1 // false
+O 0 less_double F bool double double
+E 2.0 < 2.4 // true
+O 0 less_double_int64 F bool double int
+E 2.1 < 3 // true
+O 0 less_double_uint64 F bool double uint
+E 2.3 < 2u // false
++ -1.0 < 1u // true
+O 0 less_string F bool string string
+E 'a' < 'b' // true
++ 'cat' < 'cab' // false
+O 0 less_bytes F bool bytes bytes
+E b'hello' < b'world' // true
+O 0 less_timestamp F bool timestamp timestamp
+E timestamp('2001-01-01T02:03:04Z') < timestamp('2002-02-02T02:03:04Z') // true
+O 0 less_duration F bool duration duration
+E duration('1ms') < duration('1s') // true
+F _==_
+D compare two values of the same type for equality
+O 0 equals F bool ~A ~A
+E 1 == 1 // true
++ 'hello' == 'world' // false
++ bytes('hello') == b'hello' // true
++ duration('1h') == duration('60m') // true
++ dyn(3.0) == 3 // true
+F _>=_
+D compare two values and return true if the first value is
++ greater than or equal to the second
+O 0 greater_equals_bool F bool bool bool
+E true >= false // true
+O 0 greater_equals_int64 F bool int int
+E 3 >= -2 // true
+O 0 greater_equals_int64_double F bool int double
+E 2 >= 1.1 // true
++ 1 >= 1.0 // true
+O 0 greater_equals_int64_uint64 F bool int uint
+E 3 >= 2u // true
+O 0 greater_equals_uint64 F bool uint uint
+E 2u >= 1u // true
+O 0 greater_equals_uint64_double F bool uint double
+E 2u >= 1.9 // true
+O 0 greater_equals_uint64_int64 F bool uint int
+E 23u >= 1 // true
++ 1u >= 1 // true
+O 0 greater_equals_double F bool double double
+E 2.4 >= 2.0 // true
+O 0 greater_equals_double_int64 F bool double int
+E 3.1 >= 3 // true
+O 0 greater_equals_double_uint64 F bool double uint
+E 2.3 >= 2u // true
+O 0 greater_equals_string F bool string string
+E 'b' >= 'a' // true
+O 0 greater_equals_bytes F bool bytes bytes
+E b'world' >= b'hello' // true
+O 0 greater_equals_timestamp F bool timestamp timestamp
+E timestamp('2001-01-01T02:03:04Z') >= timestamp('2001-01-01T02:03:04Z') // true
+O 0 greater_equals_duration F bool duration duration
+E duration('60s') >= duration('1m') // true
+F _>_
+D compare two values and return true if the first value is
++ greater than the second
+O 0 greater_bool F bool bool bool
+E true > false // true
+O 0 greater_int64 F bool int int
+E 3 > -2 // true
+O 0 greater_int64_double F bool int double
+E 2 > 1.1 // true
+O 0 greater_int64_uint64 F bool int uint
+E 3 > 2u // true
+O 0 greater_uint64 F bool uint uint
+E 2u > 1u // true
+O 0 greater_uint64_double F bool uint double
+E 2u > 1.9 // true
+O 0 greater_uint64_int64 F bool uint int
+E 23u > 1 // true
++ 0u > -1 // true
+O 0 greater_double F bool double double
+E 2.4 > 2.0 // true
+O 0 greater_double_int64 F bool double int
+E 3.1 > 3 // true
++ 3.0 > 3 // false
+O 0 greater_double_uint64 F bool double uint
+E 2.3 > 2u // true
+O 0 greater_string F bool string string
+E 'b' > 'a' // true
+O 0 greater_bytes F bool bytes bytes
+E b'world' > b'hello' // true
+O 0 greater_timestamp F bool timestamp timestamp
+E timestamp('2002-02-02T02:03:04Z') > timestamp('2001-01-01T02:03:04Z') // true
+O 0 greater_duration F bool duration duration
+E duration('1ms') > duration('1us') // true
+F _?_:_
+D The ternary operator tests a boolean predicate and returns the left-hand side (truthy) expression if true, or the right-hand side (falsy) expression if false
+O* 0 conditional F ~A bool ~A ~A
+E 'hello'.contains('lo') ? 'hi' : 'bye' // 'hi'
++ 32 % 3 == 0 ? 'divisible' : 'not divisible' // 'not divisible'
+F _[_]
+D select a value from a list by index, or value from a map by key
+O 0 index_list F ~A list(~A) int
+E [1, 2, 3][1] // 2
+O 0 index_map F ~B map(~A,~B) ~A
+E {'key': 'value'}['key'] // 'value'
++ {'key': 'value'}['missing'] // error
+F __not_strictly_false__ -
+O* 0 __not_strictly_false__ F bool bool
+F _in_ -
+O 0 in_list F bool ~A list(~A)
+O 0 in_map F bool ~A map(~A,~B)
+F _||_
+D logically OR two boolean values. Errors and unknown values
++ are valid inputs and will not halt evaluation.
+O* 0 logical_or F bool bool bool
+E true || false // true
++ false || false // false
++ error || true // true
++ error || error // true
+F bool
+D convert a value to a boolean
+O 0 bool_to_bool F bool bool
+E bool(true) // true
+O 0 string_to_bool F bool string
+E bool('true') // true
++ bool('false') // false
+F bytes
+D convert a value to bytes
+O 0 bytes_to_bytes F bytes bytes
+E bytes(b'abc') // b'abc'
+O 0 string_to_bytes F bytes string
+E bytes('hello') // b'hello'
+F contains
+D test whether a string contains a substring
+O 0 contains_string M bool string string
+E 'hello world'.contains('o w') // true
++ 'hello world'.contains('goodbye') // false
+F double
+D convert a value to a double
+O 0 double_to_double F double double
+E double(1.23) // 1.23
+O 0 int64_to_double F double int
+E double(123) // 123.0
+O 0 string_to_double F double string
+E double('1.23') // 1.23
+O 0 uint64_to_double F double uint
+E double(123u) // 123.0
+F duration
+D convert a value to a google.protobuf.Duration
+O 0 duration_to_duration F duration duration
+E duration(duration('1s')) // duration('1s')
+O 0 string_to_duration F duration string
+E duration('1h2m3s') // duration('3723s')
+F dyn
+D indicate that the type is dynamic for type-checking purposes
+O 0 to_dyn F dyn ~A
+E dyn(1) // 1
+F endsWith
+D test whether a string ends with a substring suffix
+O 0 ends_with_string M bool string string
+E 'hello world'.endsWith('world') // true
++ 'hello world'.endsWith('hello') // false
+F getDate
+D get the 1-based day of the month from a timestamp, UTC unless an IANA timezone is specified.
+O 0 timestamp_to_day_of_month_1_based M int timestamp
+E timestamp('2023-07-14T10:30:45.123Z').getDate() // 14
+O 0 timestamp_to_day_of_month_1_based_with_tz M int timestamp string
+E timestamp('2023-07-01T05:00:00Z').getDate('America/Los_Angeles') // 30
+F getDayOfMonth
+D get the 0-based day of the month from a timestamp, UTC unless an IANA timezone is specified.
+O 0 timestamp_to_day_of_month M int timestamp
+E timestamp('2023-07-14T10:30:45.123Z').getDayOfMonth() // 13
+O 0 timestamp_to_day_of_month_with_tz M int timestamp string
+E timestamp('2023-07-01T05:00:00Z').getDayOfMonth('America/Los_Angeles') // 29
+F getDayOfWeek
+D get the 0-based day of the week from a timestamp, UTC unless an IANA timezone is specified.
+O 0 timestamp_to_day_of_week M int timestamp
+E timestamp('2023-07-14T10:30:45.123Z').getDayOfWeek() // 5
+O 0 timestamp_to_day_of_week_with_tz M int timestamp string
+E timestamp('2023-07-16T05:00:00Z').getDayOfWeek('America/Los_Angeles') // 6
+F getDayOfYear
+D get the 0-based day of the year from a timestamp, UTC unless an IANA timezone is specified.
+O 0 timestamp_to_day_of_year M int timestamp
+E timestamp('2023-01-02T00:00:00Z').getDayOfYear() // 1
+O 0 timestamp_to_day_of_year_with_tz M int timestamp string
+E timestamp('2023-01-01T05:00:00Z').getDayOfYear('America/Los_Angeles') // 364
+F getFullYear
+D get the 0-based full year from a timestamp, UTC unless an IANA timezone is specified.
+O 0 timestamp_to_year M int timestamp
+E timestamp('2023-07-14T10:30:45.123Z').getFullYear() // 2023
+O 0 timestamp_to_year_with_tz M int timestamp string
+E timestamp('2023-01-01T05:30:00Z').getFullYear('-08:00') // 2022
+F getHours
+D get the hours portion from a timestamp, or convert a duration to hours
+O 0 timestamp_to_hours M int timestamp
+E timestamp('2023-07-14T10:30:45.123Z').getHours() // 10
+O 0 timestamp_to_hours_with_tz M int timestamp string
+E timestamp('2023-07-14T10:30:45.123Z').getHours('America/Los_Angeles') // 2
+O 0 duration_to_hours M int duration
+E duration('3723s').getHours() // 1
+F getMilliseconds
+D get the milliseconds portion from a timestamp
+O 0 timestamp_to_milliseconds M int timestamp
+E timestamp('2023-07-14T10:30:45.123Z').getMilliseconds() // 123
+O 0 timestamp_to_milliseconds_with_tz M int timestamp string
+E timestamp('2023-07-14T10:30:45.123Z').getMilliseconds('America/Los_Angeles') // 123
+O 0 duration_to_milliseconds M int duration
+F getMinutes
+D get the minutes portion from a timestamp, or convert a duration to minutes
+O 0 timestamp_to_minutes M int timestamp
+E timestamp('2023-07-14T10:30:45.123Z').getMinutes() // 30
+O 0 timestamp_to_minutes_with_tz M int timestamp string
+E timestamp('2023-07-14T10:30:45.123Z').getMinutes('America/Los_Angeles') // 30
+O 0 duration_to_minutes M int duration
+E duration('3723s').getMinutes() // 62
+F getMonth
+D get the 0-based month from a timestamp, UTC unless an IANA timezone is specified.
+O 0 timestamp_to_month M int timestamp
+E timestamp('2023-07-14T10:30:45.123Z').getMonth() // 6
+O 0 timestamp_to_month_with_tz M int timestamp string
+E timestamp('2023-01-01T05:30:00Z').getMonth('America/Los_Angeles') // 11
+F getSeconds
+D get the seconds portion from a timestamp, or convert a duration to seconds
+O 0 timestamp_to_seconds M int timestamp
+E timestamp('2023-07-14T10:30:45.123Z').getSeconds() // 45
+O 0 timestamp_to_seconds_tz M int timestamp string
+E timestamp('2023-07-14T10:30:45.123Z').getSeconds('America/Los_Angeles') // 45
+O 0 duration_to_seconds M int duration
+E duration('3723.456s').getSeconds() // 3723
+F in -
+O 0 in_list F bool ~A list(~A)
+O 0 in_map F bool ~A map(~A,~B)
+F int
+D convert a value to an int
+O 0 int64_to_int64 F int int
+E int(123) // 123
+O 0 double_to_int64 F int double
+E int(123.45) // 123
+O 0 duration_to_int64 F int duration
+E int(duration('1s')) // 1000000000
+O 0 string_to_int64 F int string
+E int('123') // 123
++ int('-456') // -456
+O 0 timestamp_to_int64 F int timestamp
+E int(timestamp('1970-01-01T00:00:01Z')) // 1
+O 0 uint64_to_int64 F int uint
+E int(123u) // 123
+F matches
+D test whether a string matches an RE2 regular expression
+O 0 matches F bool string string
+E matches('123-456', '^[0-9]+(-[0-9]+)?$') // true
++ matches('hello', '^h.*o$') // true
+O 0 matches_string M bool string string
+E '123-456'.matches('^[0-9]+(-[0-9]+)?$') // true
++ 'hello'.matches('^h.*o$') // true
+F size
+D compute the size of a list or map, the number of characters in a string,
++ or the number of bytes in a sequence
+O 0 size_bytes F int bytes
+E size(b'123') // 3
+O 0 bytes_size M int bytes
+E b'123'.size() // 3
+O 0 size_list F int list(~A)
+E size([1, 2, 3]) // 3
+O 0 list_size M int list(~A)
+E [1, 2, 3].size() // 3
+O 0 size_map F int map(~A,~B)
+E size({'a': 1, 'b': 2}) // 2
+O 0 map_size M int map(~A,~B)
+E {'a': 1, 'b': 2}.size() // 2
+O 0 size_string F int string
+E size('hello') // 5
+O 0 string_size M int string
+E 'hello'.size() // 5
+F startsWith
+D test whether a string starts with a substring prefix
+O 0 starts_with_string M bool string string
+E 'hello world'.startsWith('hello') // true
++ 'hello world'.startsWith('world') // false
+F string
+D convert a value to a string
+O 0 string_to_string F string string
+E string('hello') // 'hello'
+O 0 bool_to_string F string bool
+E string(true) // 'true'
+O 0 bytes_to_string F string bytes
+E string(b'hello') // 'hello'
+O 0 double_to_string F string double
+E string(-1.23e4) // '-12300'
+O 0 duration_to_string F string duration
+E string(duration('1h30m')) // '5400s'
+O 0 int64_to_string F string int
+E string(-123) // '-123'
+O 0 timestamp_to_string F string timestamp
+E string(timestamp('1970-01-01T00:00:00Z')) // '1970-01-01T00:00:00Z'
+O 0 uint64_to_string F string uint
+E string(123u) // '123'
+F timestamp
+D convert a value to a google.protobuf.Timestamp
+O 0 timestamp_to_timestamp F timestamp timestamp
+E timestamp(timestamp('2023-01-01T00:00:00Z')) // timestamp('2023-01-01T00:00:00Z')
+O 0 int64_to_timestamp F timestamp int
+E timestamp(1) // timestamp('1970-01-01T00:00:01Z')
+O 0 string_to_timestamp F timestamp string
+E timestamp('2025-01-01T12:34:56Z') // timestamp('2025-01-01T12:34:56Z')
+F type
+D convert a value to its type identifier
+O 0 type F type(~A) ~A
+E type(1) // int
++ type('hello') // string
++ type(int) // type
++ type(type) // type
+F uint
+D convert a value to a uint
+O 0 uint64_to_uint64 F uint uint
+E uint(123u) // 123u
+O 0 double_to_uint64 F uint double
+E uint(123.45) // 123u
+O 0 int64_to_uint64 F uint int
+E uint(123) // 123u
+O 0 string_to_uint64 F uint string
+E uint('123') // 123u
+L optional
+M 0 optMap 2 M
+D perform computation on the value if present and return the result as an optional
+E // sub with the prefix 'dev.cel' or optional.none()
++ request.auth.tokens.?sub.optMap(id, 'dev.cel.' + id)
+E optional.none().optMap(i, i * 2) // optional.none()
+M 1 optFlatMap 2 M
+D perform computation on the value if present and produce an optional value within the computation
+E // m = {'key': {}}
++ m.?key.optFlatMap(k, k.?subkey) // optional.none()
+E // m = {'key': {'subkey': 'value'}}
++ m.?key.optFlatMap(k, k.?subkey) // optional.of('value')
+F _?._
+D if the field is present create an optional of the field value, otherwise return optional.none()
+O 0 select_optional_field F optional_type(~V) dyn string
+E msg.?field // optional.of(field) if non-empty, otherwise optional.none()
++ msg.?field.?nested_field // optional.of(nested_field) if both field and nested_field are non-empty.
+F _[?_]
+D if the index is present create an optional of the field value, otherwise return optional.none()
+O 0 list_optindex_optional_int F optional_type(~V) list(~V) int
+E [1, 2, 3][?x] // element value if x is in the list size, else optional.none()
+O 0 optional_list_optindex_optional_int F optional_type(~V) optional_type(list(~V)) int
+O 0 map_optindex_optional_value F optional_type(~V) map(~K,~V) ~K
+E map_value[?key] // value at the key if present, else optional.none()
++ // map key-value if index is a valid map key, else optional.none()
++ {0: 2, 2: 4, 6: 8}[?index]
+O 0 optional_map_optindex_optional_value F optional_type(~V) optional_type(map(~K,~V)) ~K
+F _[_]
+O 0 optional_list_index_int F optional_type(~V) optional_type(list(~V)) int
+O 0 optional_map_index_value F optional_type(~V) optional_type(map(~K,~V)) ~K
+F first
+D return the first value in a list if present, otherwise optional.none()
+O 2 list_first M optional_type(~V) list(~V)
+E [].first() // optional.none()
++ [1, 2, 3].first() ? optional.of(1)
+F hasValue
+D determine whether the optional contains a value
+O 0 optional_hasValue M bool optional_type(~V)
+E optional.of({1: 2}).hasValue() // true
+O 3 optional_hasValue_value M bool optional_type(~V) ~V
+E optional.of(1).hasValue(1) // true
++ optional.of(1).hasValue(2) // false
++ optional.none().hasValue(1) // false
++ // the argument is compared against the optional's value, and is not unwrapped
++ optional.of(1).hasValue(dyn(optional.of(1))) // false
++ optional.of(optional.of(1)).hasValue(optional.of(1)) // true
+F last
+D return the last value in a list if present, otherwise optional.none()
+O 2 list_last M optional_type(~V) list(~V)
+E [].last() // optional.none()
++ [1, 2, 3].last() ? optional.of(3)
+F optional.none
+D singleton value representing an optional without a value
+O 0 optional_none F optional_type(~V)
+E optional.none()
+F optional.of
+D create a new optional_type(T) with a value where any value is considered valid
+O 0 optional_of F optional_type(~V) ~V
+E optional.of(1) // optional(1)
+F optional.ofNonZeroValue
+D create a new optional_type(T) with a value, if the value is not a zero or empty value
+O 0 optional_ofNonZeroValue F optional_type(~V) ~V
+E optional.ofNonZeroValue(null) // optional.none()
++ optional.ofNonZeroValue("") // optional.none()
++ optional.ofNonZeroValue("hello") // optional.of('hello')
+F optional.unwrap
+D convert a list of optional values to a list containing only value which are not optional.none()
+O 2 optional_unwrap F list(~V) list(optional_type(~V))
+E optional.unwrap([optional.of(1), optional.none()]) // [1]
+F or
+D chain optional expressions together, picking the first valued optional expression
+O 0 optional_or_optional M optional_type(~V) optional_type(~V) optional_type(~V)
+E optional.none().or(optional.of(1)) // optional.of(1)
++ // either a value from the first list, a value from the second, or optional.none()
++ [1, 2, 3][?x].or([3, 4, 5][?y])
+F orValue
+D chain optional expressions together picking the first valued optional or the default value
+O 0 optional_orValue_value M ~V optional_type(~V) ~V
+E // pick the value for the given key if the key exists, otherwise return 'you'
++ {'hello': 'world', 'goodbye': 'cruel world'}[?greeting].orValue('you')
+F unwrapOpt
+D convert a list of optional values to a list containing only value which are not optional.none()
+O 2 optional_unwrapOpt M list(~V) list(optional_type(~V))
+E [optional.of(1), optional.none()].unwrapOpt() // [1]
+F value
+D obtain the value contained by the optional, error if optional.none()
+O 0 optional_value M ~V optional_type(~V)
+E optional.of(1).value() // 1
++ optional.none().value() // error
+L bindings
+M 0 bind 3 M
+F cel.@block
+O 1 cel_block_list F ~T list(dyn) ~T
+L comprehensions
+M 0 all 3 M
+M 0 exists 3 M
+M 0 existsOne 3 M
+M 0 exists_one 3 M
+M 0 transformList 3 M
+M 0 transformList 4 M
+M 0 transformMap 3 M
+M 0 transformMap 4 M
+M 0 transformMapEntry 3 M
+M 0 transformMapEntry 4 M
+F cel.@mapInsert
+O 0 @mapInsert_map_key_value F map(~K,~V) map(~K,~V) ~K ~V
+O 0 @mapInsert_map_map F map(~K,~V) map(~K,~V) map(~K,~V)
+L encoders
+F base64.decode
+O 0 base64_decode_string F bytes string
+F base64.decodeUrl
+O 2 base64_decode_url_string F bytes string
+F base64.encode
+O 0 base64_encode_bytes F string bytes
+F base64.encodeUrl
+O 2 base64_encode_url_bytes F string bytes
+F json.encode
+O 1 json_encode_dyn F string dyn
+F json.parse
+O 2 json_parse_string F optional_type(dyn) string
+O 2 json_parse_string_type F optional_type(~T) string type(~T)
+F yaml.encode
+O 2 yaml_encode_dyn F string dyn
+F yaml.parse
+O 2 yaml_parse_string F optional_type(dyn) string
+O 2 yaml_parse_string_type F optional_type(~T) string type(~T)
+L hmac
+V hmac.SHA256 string SHA256
+V hmac.HS256 string SHA256
+V hmac.SHA384 string SHA384
+V hmac.HS384 string SHA384
+V hmac.SHA512 string SHA512
+V hmac.HS512 string SHA512
+V hmac.SHA224 string SHA224
+V hmac.HS224 string SHA224
+V hmac.SHA512_256 string SHA512_256
+V hmac.HS512_256 string SHA512_256
+V hmac.SHA512_224 string SHA512_224
+V hmac.HS512_224 string SHA512_224
+F hmac.compute
+O 0 hmac_compute_bytes_bytes_string F bytes bytes bytes string
+O 0 hmac_compute_string_string_string F bytes string string string
+F hmac.digest
+O 0 hmac_digest_bytes_string F bytes bytes string
+O 0 hmac_digest_string_string F bytes string string
+F hmac.equal
+O 0 hmac_equal_bytes_bytes F bool bytes bytes
+F hmac.verify
+O 0 hmac_verify_bytes_bytes_bytes_string F bool bytes bytes bytes string
+O 0 hmac_verify_string_string_string_string F bool string string string string
+L jwt
+F claim
+D Queries a custom claim value by key name from the JWT token payload, returning an optional dynamic value.
+O 0 jwt_token_claim_string M optional_type(dyn) &jwt.Token string
+E token.claim('tenant_id')
++ token.claim('roles').orValue([])
+O 0 jwt_token_opt_claim_string M optional_type(dyn) optional_type(&jwt.Token) string
+E jwt.parse(tokenStr).claim('tenant_id')
++ jwt.parse(tokenStr).claim('tier').orValue('standard')
+F jwt.parse
+D Parses a JWT token string into a structured Token representation.
++ Automatically strips leading 'Bearer ' prefixes if present.
+O 0 jwt_parse_string F optional_type(&jwt.Token) string
+E jwt.parse(tokenStr)
++ jwt.parse('Bearer eyJhbGciOi...')
+F presentedBy
+D Determines whether the token was presented by the expected authorized party (`azp`) or audience (`aud`) for the given issuer (`iss`).
++ When `azp` is present in the token, it takes precedence over `aud`.
+O 0 jwt_token_presented_by_string_string M bool &jwt.Token string string
+E token.presentedBy('https://accounts.google.com', 'my-client-app')
+O 0 jwt_token_opt_presented_by_string_string M bool optional_type(&jwt.Token) string string
+E jwt.parse(tokenStr).presentedBy('https://accounts.google.com', 'my-client-app')
+L lists
+M 2 sortBy 2 M
+F @sortByAssociatedKeys
+O 2 list_int_sortByAssociatedKeys M list(~T) list(~T) list(int)
+O 2 list_uint_sortByAssociatedKeys M list(~T) list(~T) list(uint)
+O 2 list_double_sortByAssociatedKeys M list(~T) list(~T) list(double)
+O 2 list_bool_sortByAssociatedKeys M list(~T) list(~T) list(bool)
+O 2 list_google.protobuf.Duration_sortByAssociatedKeys M list(~T) list(~T) list(duration)
+O 2 list_google.protobuf.Timestamp_sortByAssociatedKeys M list(~T) list(~T) list(timestamp)
+O 2 list_string_sortByAssociatedKeys M list(~T) list(~T) list(string)
+O 2 list_bytes_sortByAssociatedKeys M list(~T) list(~T) list(bytes)
+F distinct
+O 2 list_distinct M list(~T) list(~T)
+F flatten
+O 1 list_flatten M list(~T) list(list(~T))
+O 1 list_flatten_int M list(dyn) list(dyn) int
+F hasAll
+O 5 list_hasAll_list M bool list(~T) list(~T)
+F hasAny
+O 5 list_hasAny_list M bool list(~T) list(~T)
+F hasExactly
+O 5 list_hasExactly_list M bool list(~T) list(~T)
+F hasOnly
+O 5 list_hasOnly_list M bool list(~T) list(~T)
+F lists.range
+O 2 lists_range F list(int) int
+F reverse
+O 2 list_reverse M list(~T) list(~T)
+F slice
+O 0 list_slice M list(~T) list(~T) int int
+F sort
+O 2 list_int_sort M list(int) list(int)
+O 2 list_uint_sort M list(uint) list(uint)
+O 2 list_double_sort M list(double) list(double)
+O 2 list_bool_sort M list(bool) list(bool)
+O 2 list_google.protobuf.Duration_sort M list(duration) list(duration)
+O 2 list_google.protobuf.Timestamp_sort M list(timestamp) list(timestamp)
+O 2 list_string_sort M list(string) list(string)
+O 2 list_bytes_sort M list(bytes) list(bytes)
+L math
+M 0 least -1 M
+M 0 greatest -1 M
+F math.@max
+O 0 math_@max_double F double double
+O 0 math_@max_int F int int
+O 0 math_@max_uint F uint uint
+O 0 math_@max_double_double F double double double
+O 0 math_@max_int_int F int int int
+O 0 math_@max_uint_uint F uint uint uint
+O 0 math_@max_int_uint F dyn int uint
+O 0 math_@max_int_double F dyn int double
+O 0 math_@max_double_int F dyn double int
+O 0 math_@max_double_uint F dyn double uint
+O 0 math_@max_uint_int F dyn uint int
+O 0 math_@max_uint_double F dyn uint double
+O 0 math_@max_list_double F double list(double)
+O 0 math_@max_list_int F int list(int)
+O 0 math_@max_list_uint F uint list(uint)
+F math.@min
+O 0 math_@min_double F double double
+O 0 math_@min_int F int int
+O 0 math_@min_uint F uint uint
+O 0 math_@min_double_double F double double double
+O 0 math_@min_int_int F int int int
+O 0 math_@min_uint_uint F uint uint uint
+O 0 math_@min_int_uint F dyn int uint
+O 0 math_@min_int_double F dyn int double
+O 0 math_@min_double_int F dyn double int
+O 0 math_@min_double_uint F dyn double uint
+O 0 math_@min_uint_int F dyn uint int
+O 0 math_@min_uint_double F dyn uint double
+O 0 math_@min_list_double F double list(double)
+O 0 math_@min_list_int F int list(int)
+O 0 math_@min_list_uint F uint list(uint)
+F math.abs
+O 1 math_abs_double F double double
+O 1 math_abs_int F int int
+O 1 math_abs_uint F uint uint
+F math.bitAnd
+O 1 math_bitAnd_int_int F int int int
+O 1 math_bitAnd_uint_uint F uint uint uint
+F math.bitNot
+O 1 math_bitNot_int_int F int int
+O 1 math_bitNot_uint_uint F uint uint
+F math.bitOr
+O 1 math_bitOr_int_int F int int int
+O 1 math_bitOr_uint_uint F uint uint uint
+F math.bitShiftLeft
+O 1 math_bitShiftLeft_int_int F int int int
+O 1 math_bitShiftLeft_uint_int F uint uint int
+F math.bitShiftRight
+O 1 math_bitShiftRight_int_int F int int int
+O 1 math_bitShiftRight_uint_int F uint uint int
+F math.bitXor
+O 1 math_bitXor_int_int F int int int
+O 1 math_bitXor_uint_uint F uint uint uint
+F math.ceil
+O 1 math_ceil_double F double double
+F math.floor
+O 1 math_floor_double F double double
+F math.isFinite
+O 1 math_isFinite_double F bool double
+F math.isInf
+O 1 math_isInf_double F bool double
+F math.isNaN
+O 1 math_isNaN_double F bool double
+F math.round
+O 1 math_round_double F double double
+F math.sign
+O 1 math_sign_double F double double
+O 1 math_sign_int F int int
+O 1 math_sign_uint F uint uint
+F math.sqrt
+O 2 math_sqrt_double F double double
+O 2 math_sqrt_int F double int
+O 2 math_sqrt_uint F double uint
+F math.trunc
+O 1 math_trunc_double F double double
+L network
+F cidr
+O 0 string_to_cidr F net.CIDR string
+F containsCIDR
+O 0 cidr_contains_cidr M bool net.CIDR net.CIDR
+O 0 cidr_contains_cidr_string M bool net.CIDR string
+F containsIP
+O 0 cidr_contains_ip_ip M bool net.CIDR net.IP
+O 0 cidr_contains_ip_string M bool net.CIDR string
+F family
+O 0 ip_family M int net.IP
+F ip
+O 0 string_to_ip F net.IP string
+O 0 cidr_ip M net.IP net.CIDR
+F ip.isCanonical
+O 0 ip_is_canonical F bool string
+F isCIDR
+O 0 is_cidr F bool string
+F isGlobalUnicast
+O 0 ip_is_global_unicast M bool net.IP
+F isIP
+O 0 is_ip F bool string
+F isLinkLocalMulticast
+O 0 ip_is_link_local_multicast M bool net.IP
+F isLinkLocalUnicast
+O 0 ip_is_link_local_unicast M bool net.IP
+F isLoopback
+O 0 ip_is_loopback M bool net.IP
+F isMask
+O 0 cidr_is_mask M bool net.CIDR
+F isUnspecified
+O 0 ip_is_unspecified M bool net.IP
+F masked
+O 0 cidr_masked M net.CIDR net.CIDR
+F prefixLength
+O 0 cidr_prefix_length M int net.CIDR
+F string
+O 0 cidr_to_string F string net.CIDR
+O 0 ip_to_string F string net.IP
+L protos
+M 0 getExt 2 M
+M 0 hasExt 2 M
+L regex
+F regex.extract
+O 0 regex_extract_string_string F optional_type(string) string string
+F regex.extractAll
+O 0 regex_extractAll_string_string F list(string) string string
+F regex.replace
+O 0 regex_replace_string_string_string F string string string string
+O 0 regex_replace_string_string_string_int F string string string string int
+L sets
+F sets.contains
+O 0 list_sets_contains_list F bool list(~T) list(~T)
+F sets.equivalent
+O 0 list_sets_equivalent_list F bool list(~T) list(~T)
+F sets.intersects
+O 0 list_sets_intersects_list F bool list(~T) list(~T)
+L strings
+F charAt
+O 0 string_char_at_int M string string int
+F format
+O 1 string_format M string string list(dyn)
+F indexOf
+O 0 string_index_of_string M int string string
+O 0 string_index_of_string_int M int string string int
+F join
+O 0 list_join M string list(string)
+O 0 list_join_string M string list(string) string
+F lastIndexOf
+O 0 string_last_index_of_string M int string string
+O 0 string_last_index_of_string_int M int string string int
+F lowerAscii
+O 0 string_lower_ascii M string string
+F replace
+O 0 string_replace_string_string M string string string string
+O 0 string_replace_string_string_int M string string string string int
+F reverse
+O 3 string_reverse M string string
+F split
+O 0 string_split_string M list(string) string string
+O 0 string_split_string_int M list(string) string string int
+F strings.quote
+O 1 strings_quote F string string
+F substring
+O 0 string_substring_int M string string int
+O 0 string_substring_int_int M string string int int
+F trim
+O 0 string_trim M string string
+F upperAscii
+O 0 string_upper_ascii M string string
+"#

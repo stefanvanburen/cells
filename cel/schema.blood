@@ -1,0 +1,365 @@
+namespace cel.schema
+
+/// A field of a message, resolved.
+pub struct Field {
+    pub name: str
+    pub json_name: str
+    pub number: i32
+    /// One of the types [cel.descriptor] names.
+    pub kind: i32
+    pub repeated: bool
+    pub map: bool
+    /// The full name of the message or enum it holds.
+    pub target: str
+    /// Whether it can be told apart from a field holding its default.
+    pub presence: bool
+    pub packed: bool
+    pub default: Option<Vec<u8>>
+    /// The oneof it is in, by index.
+    pub oneof: Option<i32>
+}
+
+pub struct Message {
+    pub name: str
+    pub fields: Vec<Field>
+    pub by_name: Map<str, u64>
+    pub by_json_name: Map<str, u64>
+    pub map_entry: bool
+}
+
+/// The protobuf types expressions can refer to.
+pub struct Schema {
+    pub paths: Vec<str>
+    pub messages: Map<str, Message>
+    /// The numbers of the enum values, by full name.
+    pub enum_values: Map<str, i64>
+    /// The first value of each enum.
+    pub enums: Map<str, i32>
+    /// The first name of each number of each enum, as in `pkg.Enum#1`.
+    pub value_names: Map<str, str>
+    /// The extensions of each message, by full name.
+    pub extensions: Map<str, Vec<Field>>
+    /// Whether fields go by their JSON names.
+    pub json_names: bool = false
+}
+
+/// Why a descriptor set cannot be used.
+pub struct Unusable { pub message: str }
+
+/// What a name refers to, and the file that declares it.
+@derive(Copy)
+priv struct Symbol {
+    is_enum: bool
+    file: u64
+}
+
+priv struct Loader {
+    files: Vec<cel.descriptor.File>
+    symbols: Map<str, Symbol>
+    /// The files whose names the current one can use.
+    visible: Vec<u64>
+}
+
+pub fn qualify(scope: str, name: str) -> str {
+    if scope.is_empty() { name.clone() } else { "$scope.$name" }
+}
+
+/// The name JSON gives a field that a descriptor does not say it for.
+priv fn json_name(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let upper = false
+    for x in std.bytes.of_str(name) {
+        if x != '_' {
+            out.push_byte(if upper && x >= 'a' && x <= 'z' { x - 32 } else { x })
+        }
+        upper = x == '_'
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn declare(mut l: Loader, name: str, is_enum: bool, file: u64) fails { Unusable } {
+    if l.symbols.contains(name) { fail Unusable { message: "descriptor \"$name\" already declared" } }
+    l.symbols.insert(name.clone(), Symbol { is_enum, file })
+}
+
+priv fn declare_message(mut l: Loader, m: cel.descriptor.Message, scope: str, file: u64) fails { Unusable } {
+    let name = qualify(scope, m.name)
+    declare(mut l, name, false, file)?
+    for e in m.enums { declare(mut l, qualify(name, e.name), true, file)? }
+    for n in m.messages { declare_message(mut l, n, name, file)? }
+}
+
+/// Finds what `ref` means within `scope`, from the innermost scope out.
+priv fn resolve(l: Loader, scope: str, ref: str, want_enum: Option<bool>) -> (str, bool) fails { Unusable } {
+    let full = ref.starts_with(".")
+    let name = if full { ref[1..ref.len()].clone() } else { ref.clone() }
+    if name.is_empty() { fail Unusable { message: "invalid name reference: \"$ref\"" } }
+    let within = if full { "" } else { scope.clone() }
+    let hidden = ""
+    let hidden_in = 0u64
+    loop {
+        let candidate = qualify(within, name)
+        if l.symbols.lookup(candidate) is .Some(s) {
+            if l.visible.contains(s.file) {
+                if want_enum is .Some(w) && w != s.is_enum {
+                    let what = if w { "an enum" } else { "an message" }
+                    fail Unusable { message: "resolved \"$candidate\", but it is not $what" }
+                }
+                return (candidate, s.is_enum)
+            }
+            hidden = candidate
+            hidden_in = s.file
+        }
+        if within.is_empty() { break }
+        let dot = within.rfind(".") ?? 0
+        within = within[0..dot].clone()
+    }
+    if !hidden.is_empty() {
+        fail Unusable { message: "resolved \"$hidden\", but \"${l.files[hidden_in].name}\" is not imported" }
+    }
+    let shown = if full { name } else { "*.$name" }
+    fail Unusable { message: "\"$shown\" not found" }
+}
+
+priv fn inherit(outer: cel.descriptor.Features, inner: cel.descriptor.Features) -> cel.descriptor.Features {
+    let out = outer
+    if inner.presence is .Some(v) { out.presence = .Some(v) }
+    if inner.enum_type is .Some(v) { out.enum_type = .Some(v) }
+    if inner.encoding is .Some(v) { out.encoding = .Some(v) }
+    if inner.message_encoding is .Some(v) { out.message_encoding = .Some(v) }
+    out
+}
+
+/// The features of a file before its own options change them.
+priv fn defaults(f: cel.descriptor.File) -> cel.descriptor.Features {
+    let explicit = f.syntax != "proto3"
+    let packed = f.syntax == "proto3" || f.syntax == "editions"
+    cel.descriptor.Features {
+        presence: .Some(if explicit { 1i32 } else { 2i32 })
+        encoding: .Some(if packed { 1i32 } else { 2i32 })
+        message_encoding: .Some(1)
+    }
+}
+
+priv fn resolve_field(l: Loader, s: Schema, f: cel.descriptor.Field, scope: str, outer: cel.descriptor.Features) -> Field fails { Unusable } {
+    let features = inherit(outer, f.features)
+    let kind = f.type
+    let target = ""
+    if kind == cel.descriptor.ENUM || kind == cel.descriptor.MESSAGE || kind == cel.descriptor.GROUP || kind == 0 {
+        let want: Option<bool> = if kind == 0 { .None } else { .Some(kind == cel.descriptor.ENUM) }
+        let (name, is_enum) = resolve(l, scope, f.type_name, want)?
+        target = name
+        if kind == 0 { kind = if is_enum { cel.descriptor.ENUM } else { cel.descriptor.MESSAGE } }
+    }
+    let repeated = f.label == cel.descriptor.REPEATED
+    let is_message = kind == cel.descriptor.MESSAGE || kind == cel.descriptor.GROUP
+    let map = false
+    if is_message && s.messages.get_view(target) is .Some(m) { map = m.map_entry }
+    if kind == cel.descriptor.MESSAGE && !map && features.message_encoding == .Some(2) { kind = cel.descriptor.GROUP }
+    let explicit = features.presence == .Some(1) || features.presence == .Some(3)
+    let scalar = !is_message && kind != cel.descriptor.STRING && kind != cel.descriptor.BYTES
+    Field {
+        name: f.name.clone()
+        json_name: if f.json_name.is_empty() { json_name(f.name) } else { f.json_name.clone() }
+        number: f.number, kind, repeated, map, target
+        presence: !repeated && (explicit || is_message || f.oneof.is_some() || !f.extendee.is_empty() || f.proto3_optional)
+        packed: repeated && scalar && (f.packed ?? (features.encoding == .Some(1)))
+        default: f.default.clone(), oneof: f.oneof
+    }
+}
+
+/// Records the messages `m` declares, without the fields, whose types may not
+/// be known yet.
+priv fn add_message(mut s: Schema, m: cel.descriptor.Message, scope: str) {
+    let name = qualify(scope, m.name)
+    for n in m.messages { add_message(mut s, n, name) }
+    for e in m.enums { add_enum(mut s, e, name) }
+    s.messages.insert(name.clone(), Message { name, fields: [], by_name: Map.new(), by_json_name: Map.new(), map_entry: m.map_entry })
+}
+
+priv fn add_enum(mut s: Schema, e: cel.descriptor.Enum, scope: str) {
+    let name = qualify(scope, e.name)
+    for v in e.values {
+        s.enum_values.insert("$name.${v.name}", v.number.to_i64())
+        let place = "$name#${v.number}"
+        if !s.value_names.contains(place) { s.value_names.insert(place, v.name.clone()) }
+    }
+    s.enums.insert(name, if e.values.is_empty() { 0i32 } else { e.values[0].number })
+}
+
+priv fn add_fields(mut s: Schema, l: Loader, m: cel.descriptor.Message, scope: str, outer: cel.descriptor.Features) fails { Unusable } {
+    let name = qualify(scope, m.name)
+    let features = inherit(outer, m.features)
+    let fields: Vec<Field> = []
+    let by_name: Map<str, u64> = Map.new()
+    let by_json_name: Map<str, u64> = Map.new()
+    for f in m.fields {
+        let r = resolve_field(l, s, f, name, features) catch {
+            Unusable { message } => fail Unusable { message: "message field \"$name.${f.name}\" cannot resolve type: $message" }
+        }
+        by_name.insert(r.name.clone(), fields.len())
+        by_json_name.insert(r.json_name.clone(), fields.len())
+        fields.push(r)
+    }
+    s.messages.insert(name.clone(), Message { name: name.clone(), fields, by_name, by_json_name, map_entry: m.map_entry })
+    add_extensions(mut s, l, m.extensions, name, features)?
+    for n in m.messages { add_fields(mut s, l, n, name, features)? }
+}
+
+priv fn add_extensions(mut s: Schema, l: Loader, extensions: Vec<cel.descriptor.Field>, scope: str, features: cel.descriptor.Features) fails { Unusable } {
+    for x in extensions {
+        let name = qualify(scope, x.name)
+        let (extendee, _) = resolve(l, scope, x.extendee, .Some(false)) catch {
+            Unusable { message } => fail Unusable { message: "extension field \"$name\" cannot resolve extendee: $message" }
+        }
+        let f = resolve_field(l, s, x, scope, features) catch {
+            Unusable { message } => fail Unusable { message: "extension field \"$name\" cannot resolve type: $message" }
+        }
+        f.name = name
+        s.extensions.push_entry(extendee, f)
+    }
+}
+
+/// Finds the files `file` can use the names of: itself, what it imports, and
+/// what that imports publicly.
+priv fn visible_from(files: Vec<cel.descriptor.File>, by_path: Map<str, u64>, file: u64) -> Vec<u64> fails { Unusable } {
+    let out: Vec<u64> = [file]
+    let f = files[file]
+    for path in f.imports {
+        let at = by_path.lookup(path) ?? fail Unusable { message: "could not resolve import \"$path\": not found" }
+        if at == file { fail Unusable { message: "import cycle in file: \"$path\"" } }
+        if out.contains(at) { fail Unusable { message: "already imported \"$path\"" } }
+        out.push(at)
+    }
+    let next = 1u64
+    while next < out.len() {
+        let g = files[out[next]]
+        for i in g.public_imports {
+            if i < 0 || i.to_u64() >= g.imports.len() {
+                fail Unusable { message: "invalid or duplicate public import index: $i" }
+            }
+            if by_path.lookup(g.imports[i.to_u64()]) is .Some(at) && !out.contains(at) { out.push(at) }
+        }
+        next += 1
+    }
+    out
+}
+
+priv fn visit_imports(files: Vec<cel.descriptor.File>, by_path: Map<str, u64>, at: u64, mut state: Vec<u8>) fails { Unusable } {
+    state[at] = 1
+    for path in files[at].imports {
+        if by_path.lookup(path) is .Some(next) {
+            if state[next] == 1 { fail Unusable { message: "import cycle in file: \"$path\"" } }
+            if state[next] == 0 { visit_imports(files, by_path, next, mut state)? }
+        }
+    }
+    state[at] = 2
+}
+
+/// Adds the types a descriptor set describes. A file already known by path is
+/// kept as it was.
+pub fn Schema.add_set(mut s: Schema, move files: Vec<cel.descriptor.File>) fails { Unusable } {
+    let by_path: Map<str, u64> = Map.new()
+    for i in 0..files.len() {
+        let f = files[i]
+        if by_path.contains(f.name) { fail Unusable { message: "file appears multiple times: \"${f.name}\"" } }
+        by_path.insert(f.name.clone(), i)
+        if f.name.is_empty() { fail Unusable { message: "file path must be populated" } }
+        match f.syntax {
+            "" | "proto2" | "proto3" | "editions" => {}
+            _ => fail Unusable { message: "invalid syntax: \"${f.syntax}\"" }
+        }
+    }
+    let state: Vec<u8> = Vec.filled(files.len(), 0)
+    for i in 0..files.len() {
+        if state[i] == 0 { visit_imports(files, by_path, i, mut state)? }
+    }
+    let l = Loader { files, symbols: Map.new(), visible: [] }
+    for i in 0..l.files.len() {
+        let f = l.files[i].clone()
+        for e in f.enums { declare(mut l, qualify(f.package, e.name), true, i)? }
+        for m in f.messages { declare_message(mut l, m, f.package, i)? }
+    }
+    let added: Vec<u64> = []
+    for i in 0..l.files.len() {
+        let f = l.files[i]
+        if s.paths.contains(f.name) { continue }
+        s.paths.push(f.name.clone())
+        for e in f.enums { add_enum(mut s, e, f.package) }
+        for m in f.messages { add_message(mut s, m, f.package) }
+        added.push(i)
+    }
+    for i in added {
+        l.visible = visible_from(l.files, by_path, i)?
+        let f = l.files[i]
+        let features = inherit(defaults(f), f.features)
+        for m in f.messages { add_fields(mut s, l, m, f.package, features)? }
+        add_extensions(mut s, l, f.extensions, f.package, features)?
+    }
+}
+
+/// A schema of the well-known types alone.
+pub fn Schema.new() -> Schema fails { Unusable } {
+    let s = Schema { paths: [], messages: Map.new(), enum_values: Map.new(), enums: Map.new(), value_names: Map.new(), extensions: Map.new() }
+    let encoded = WELL_KNOWN.replace("\n", "")
+    let bytes = std.enc.base64_decode_vec(encoded, .Standard) catch { _ => fail Unusable { message: "the well-known types are not base64" } }
+    let files = cel.descriptor.read_set(bytes) catch { _ => fail Unusable { message: "the well-known types do not decode" } }
+    s.add_set(files)?
+    s
+}
+
+/// Finds a field or extension of a message.
+pub fn Schema.field(s: Schema, message: str, name: str) -> Option<Field> {
+    if s.messages.get_view(message) is .Some(m) {
+        if s.json_names && m.by_json_name.lookup(name) is .Some(i) { return .Some(m.fields[i].clone()) }
+        if m.by_name.lookup(name) is .Some(i) { return .Some(m.fields[i].clone()) }
+    }
+    if s.extensions.get_view(message) is .Some(xs) {
+        // A later declaration of an extension replaces an earlier one.
+        let found: Option<Field> = .None
+        for x in xs {
+            if x.name == name { found = .Some(x.clone()) }
+        }
+        return found
+    }
+    .None
+}
+
+priv fn singular_type(f: Field) -> cel.types.Type {
+    match f.kind {
+        1 | 2 => cel.types.Type.of(.Double)
+        3 | 5 | 14 | 15 | 16 | 17 | 18 => cel.types.Type.of(.Int)
+        4 | 6 | 7 | 13 => cel.types.Type.of(.Uint)
+        8 => cel.types.Type.of(.Bool)
+        9 => cel.types.Type.of(.Text)
+        12 => cel.types.Type.of(.Bytes)
+        _ => cel.types.Type.message(f.target)
+    }
+}
+
+/// The type of the values a field holds.
+pub fn Schema.type_of(s: Schema, f: Field) -> cel.types.Type {
+    if f.map && s.field(f.target, "key") is .Some(key) && s.field(f.target, "value") is .Some(value) {
+        return cel.types.Type.map(singular_type(key), singular_type(value))
+    }
+    if f.repeated { cel.types.Type.list(singular_type(f)) } else { singular_type(f) }
+}
+
+/// Finds a field or extension of a message by its number.
+pub fn Schema.numbered(s: Schema, message: str, number: i32) -> Option<Field> {
+    if s.messages.get_view(message) is .Some(m) {
+        for f in m.fields {
+            if f.number == number { return .Some(f.clone()) }
+        }
+    }
+    if s.extensions.get_view(message) is .Some(xs) {
+        for x in xs {
+            if x.number == number { return .Some(x.clone()) }
+        }
+    }
+    .None
+}
+
+pub fn Schema.is_extension(s: Schema, message: str, number: i32) -> bool {
+    if s.messages.get_view(message) is .Some(m) { !m.fields.any({ f => f.number == number }) } else { false }
+}

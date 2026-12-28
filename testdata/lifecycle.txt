@@ -1,0 +1,63 @@
+# Messages that come out of order, and others that a server can do without.
+$ serve
+> {"jsonrpc":"2.0","id":1,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///x.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"server is not initialized"}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///x.cel","languageId":"cel","version":1,"text":"1 +"}}}
+> {"jsonrpc":"2.0","id":2,"method":"initialize","params":{"capabilities":{},"initializationOptions":{"extensions":["nope"]}}}
+< {"jsonrpc":"2.0","id":2,"error":{"code":0,"message":"invalid initializationOptions: failed to create CEL environment: unknown CEL extension \"nope\" (available: bindings, comprehensions, encoders, hmac, jwt, lists, math, network, optional, protos, regex, sets, strings)"}}
+> {"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{},"initializationOptions":{"config":"/w/none.yaml"}}}
+< {"jsonrpc":"2.0","id":3,"error":{"code":0,"message":"invalid initializationOptions: failed to create CEL environment: open /w/none.yaml: no such file or directory"}}
+> {"jsonrpc":"2.0","id":4,"method":"initialize","params":{"capabilities":{},"initializationOptions":{"descriptorSets":["/w/none"]}}}
+< {"jsonrpc":"2.0","id":4,"error":{"code":0,"message":"invalid initializationOptions: failed to create CEL environment: open /w/none: no such file or directory"}}
+> {"jsonrpc":"2.0","id":5,"method":"initialize","params":{"capabilities":{},"initializationOptions":null}}
+< {"jsonrpc":"2.0","id":5,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"completionProvider":{"triggerCharacters":["."],"completionItem":{"labelDetailsSupport":true}},"signatureHelpProvider":{"triggerCharacters":["(",","]},"definitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix"]},"documentFormattingProvider":true,"documentRangeFormattingProvider":{"rangesSupport":true},"renameProvider":{"prepareProvider":true},"foldingRangeProvider":true,"selectionRangeProvider":true,"linkedEditingRangeProvider":true,"semanticTokensProvider":{"legend":{"tokenTypes":["namespace","type","enumMember","variable","property","function","method","macro","keyword","comment","string","number","operator"],"tokenModifiers":["declaration","defaultLibrary"]},"full":true},"inlayHintProvider":true,"workspace":{"textDocumentContent":{"schemes":["cells-proto"]}}},"serverInfo":{"name":"cells","version":"0.9.0"}}}
+> {"jsonrpc":"2.0","id":6,"method":"initialize","params":{"capabilities":{}}}
+< {"jsonrpc":"2.0","id":6,"error":{"code":-32600,"message":"server is already initialized"}}
+> {"jsonrpc":"2.0","method":"initialized","params":{}}
+> {"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":4}}
+> {"jsonrpc":"2.0","method":"zork","params":{}}
+> {"jsonrpc":"2.0","method":"textDocument/didSave","params":{"textDocument":{"uri":"file:///x.cel"}}}
+> {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///x.cel","version":3},"contentChanges":[{"text":"x"}]}}
+> {"jsonrpc":"2.0","id":7,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///x.cel"}}}
+< {"jsonrpc":"2.0","id":7,"result":{"kind":"full","items":[]}}
+> {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///x.cel","languageId":"cel","version":1,"text":"a &&\nb+1"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///x.cel","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'a'"},{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'b'"},{"range":{"start":{"line":1,"character":1},"end":{"line":1,"character":3}},"severity":2,"source":"cells","message":"expected type 'bool' but found 'int'"}]}}
+> {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///x.cel","version":2},"contentChanges":[]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///x.cel","version":2,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'a'"},{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":1}},"severity":2,"source":"cells","message":"undeclared reference to 'b'"},{"range":{"start":{"line":1,"character":1},"end":{"line":1,"character":3}},"severity":2,"source":"cells","message":"expected type 'bool' but found 'int'"}]}}
+> {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///x.cel","version":3},"contentChanges":[{"text":"siz(1)+ \nmatches"}]}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///x.cel","version":3,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"severity":2,"source":"cells","message":"undeclared reference to 'siz' (did you mean 'size'?)","data":{"suggestions":["size"]}},{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":7}},"severity":2,"source":"cells","message":"undeclared reference to 'matches'"}]}}
+> {"jsonrpc":"2.0","id":8,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///x.cel"},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"context":{"diagnostics":[]}}}
+< {"jsonrpc":"2.0","id":8,"result":[{"title":"Change to 'size'","kind":"quickfix","diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"severity":2,"source":"cells","message":"undeclared reference to 'siz' (did you mean 'size'?)","data":{"suggestions":["size"]}}],"isPreferred":true,"edit":{"changes":{"file:///x.cel":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"newText":"size"}]}}}]}
+> {"jsonrpc":"2.0","id":9,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///x.cel"},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"context":{"diagnostics":[],"only":["refactor"]}}}
+< {"jsonrpc":"2.0","id":9,"result":[]}
+> {"jsonrpc":"2.0","id":10,"method":"textDocument/formatting","params":{"textDocument":{"uri":"file:///x.cel"},"options":{"tabSize":2,"insertSpaces":true}}}
+< {"jsonrpc":"2.0","id":10,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":1,"character":7}},"newText":"siz(1) +\n  matches"}]}
+> {"jsonrpc":"2.0","id":11,"method":"textDocument/rangeFormatting","params":{"textDocument":{"uri":"file:///x.cel"},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"options":{"tabSize":2,"insertSpaces":true}}}
+< {"jsonrpc":"2.0","id":11,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":1,"character":7}},"newText":"siz(1) +\n  matches"}]}
+> {"jsonrpc":"2.0","id":12,"method":"textDocument/rangesFormatting","params":{"textDocument":{"uri":"file:///x.cel"},"ranges":[],"options":{"tabSize":2,"insertSpaces":true}}}
+< {"jsonrpc":"2.0","id":12,"result":[]}
+> {"jsonrpc":"2.0","id":13,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///x.cel"}}}
+< {"jsonrpc":"2.0","id":13,"result":{"kind":"full","items":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"severity":2,"source":"cells","message":"undeclared reference to 'siz' (did you mean 'size'?)","data":{"suggestions":["size"]}},{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":7}},"severity":2,"source":"cells","message":"undeclared reference to 'matches'"}]}}
+> {"jsonrpc":"2.0","id":14,"method":"textDocument/declaration","params":{"textDocument":{"uri":"file:///x.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":14,"error":{"code":-32601,"message":"not implemented"}}
+> [{"jsonrpc":"2.0","id":100,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///x.cel"},"position":{"line":0,"character":0}}},{"jsonrpc":"2.0","method":"$/x"}]
+< [{"jsonrpc":"2.0","id":100,"result":null}]
+> []
+< {"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"JSON-RPC invalid request"}}
+> {"jsonrpc":"2.0","id":"text","method":"nope","params":{}}
+< {"jsonrpc":"2.0","id":"text","error":{"code":-32601,"message":"not implemented"}}
+> {"jsonrpc":"2.0","id":7,"result":null}
+> {"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///x.cel"}}}
+< {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///x.cel","diagnostics":[]}}
+> {"jsonrpc":"2.0","id":15,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///x.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":15,"result":null}
+> {"jsonrpc":"2.0","id":16,"method":"initialize","params":{"capabilities":{}}}
+< {"jsonrpc":"2.0","id":16,"error":{"code":-32600,"message":"server is already initialized"}}
+> {"jsonrpc":"2.0","id":17,"method":"shutdown"}
+< {"jsonrpc":"2.0","id":17,"result":null}
+> {"jsonrpc":"2.0","id":18,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///x.cel"},"position":{"line":0,"character":0}}}
+< {"jsonrpc":"2.0","id":18,"error":{"code":-32600,"message":"server is shut down"}}
+> {"jsonrpc":"2.0","method":"exit"}
+$ serve
+> {"jsonrpc":"2.0","method":"exit"}
+? 1

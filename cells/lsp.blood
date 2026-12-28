@@ -1,0 +1,204 @@
+namespace cells.lsp
+
+/// An object with fields in order. The shapes of messages here are those of the
+/// Language Server Protocol.
+pub fn object(fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let out = std.json.object()
+    for (key, value) in fields { out.push(key, value) }
+    out.finish()
+}
+
+pub fn text(s: str) -> std.json.Value { std.json.Value.Str(s.clone()) }
+
+pub fn number(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+
+pub fn list(items: Vec<std.json.Value>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new()
+    for v in items { out.push(v.clone()) }
+    std.json.Value.List(out)
+}
+
+pub fn texts(items: Vec<str>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for s in items { out.push(text(s)) }
+    list(out)
+}
+
+/// The value at the end of a path of keys, if it is all there.
+pub fn find(v: std.json.Value, path: [str]) -> Option<std.json.Value> {
+    let at = v.clone()
+    for key in path {
+        let next: std.json.Value = at.get_view(key)?.to_owned()
+        at = next
+    }
+    if at.is_null() { .None } else { .Some(at) }
+}
+
+/// The text at the end of a path of keys, if there is one.
+pub fn find_text(v: std.json.Value, path: [str]) -> Option<str> { find(v, path)?.as_str() }
+
+pub fn is_true(v: std.json.Value, path: [str]) -> bool { if find(v, path) is .Some(x) { x.as_bool() == .Some(true) } else { false } }
+
+pub fn read_position(v: std.json.Value) -> Option<cells.Position> {
+    .Some(cells.Position { line: find(v, ["line"])?.as_u64()?, character: find(v, ["character"])?.as_u64()? })
+}
+
+pub fn read_range(v: std.json.Value) -> Option<cells.Range> {
+    .Some(cells.Range { start: read_position(find(v, ["start"])?)?, end: read_position(find(v, ["end"])?)? })
+}
+
+pub fn position(p: cells.Position) -> std.json.Value { object([("line", number(p.line)), ("character", number(p.character))]) }
+
+pub fn range(r: cells.Range) -> std.json.Value { object([("start", position(r.start)), ("end", position(r.end))]) }
+
+pub fn ranges(items: Vec<cells.Range>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for r in items { out.push(range(r)) }
+    list(out)
+}
+
+pub fn location(uri: str, r: cells.Range) -> std.json.Value { object([("uri", text(uri)), ("range", range(r))]) }
+
+pub fn edit(r: cells.Range, new: str) -> std.json.Value { object([("range", range(r)), ("newText", text(new))]) }
+
+pub fn markdown(s: str) -> std.json.Value { object([("kind", text("markdown")), ("value", text(s))]) }
+
+pub fn diagnostic(d: cells.Diagnostic) -> std.json.Value {
+    let severity = match d.severity {
+        .Error => 1u64
+        .Warning => 2
+        .Hint => 4
+    }
+    let out = [("range", range(d.range)), ("severity", number(severity)), ("source", text("cells")), ("message", text(d.message))].to_vec()
+    // The only hints are about names that are not used, which editors fade out.
+    if d.severity == .Hint { out.push(("tags", list([number(1)]))) }
+    let data: Vec<(str, std.json.Value)> = []
+    if !d.suggestions.is_empty() { data.push(("suggestions", texts(d.suggestions))) }
+    if !d.extensions.is_empty() { data.push(("extensions", texts(d.extensions))) }
+    if !data.is_empty() { out.push(("data", object(data))) }
+    object(out)
+}
+
+pub fn diagnostics(items: Vec<cells.Diagnostic>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for d in items { out.push(diagnostic(d)) }
+    list(out)
+}
+
+/// A completion. A client that shows details next to labels gets them there, in
+/// place of the plain detail.
+pub fn completion(p: cells.Proposal, with_label_details: bool) -> std.json.Value {
+    let kind = match p.kind {
+        .Method => 2u64
+        .Function => 3
+        .Field => 5
+        .Variable => 6
+        .Keyword => 14
+    }
+    let out = [("label", text(p.label)), ("kind", number(kind))].to_vec()
+    let details: Vec<(str, std.json.Value)> = []
+    if !p.after_label.is_empty() { details.push(("detail", text(p.after_label))) }
+    if !p.apart.is_empty() { details.push(("description", text(p.apart))) }
+    if with_label_details && !details.is_empty() {
+        out.push(("labelDetails", object(details)))
+    } else if !p.detail.is_empty() {
+        out.push(("detail", text(p.detail)))
+    }
+    if !p.doc.is_empty() { out.push(("documentation", markdown(p.doc))) }
+    if p.is_called {
+        out.push(("insertText", text("${p.label}($$1)")))
+        out.push(("insertTextFormat", number(2)))
+    }
+    object(out)
+}
+
+pub fn completions(items: Vec<cells.Proposal>, with_label_details: bool) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for p in items { out.push(completion(p, with_label_details)) }
+    object([("isIncomplete", std.json.Value.Bool(false)), ("items", list(out))])
+}
+
+pub fn signature_help(h: cells.SignatureHelp) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for (label, parameters) in h.signatures {
+        let parts: Vec<std.json.Value> = []
+        for p in parameters { parts.push(object([("label", text(p))])) }
+        let s = [("label", text(label))].to_vec()
+        if !parts.is_empty() { s.push(("parameters", list(parts))) }
+        out.push(object(s))
+    }
+    object([("signatures", list(out)), ("activeSignature", number(h.active)), ("activeParameter", number(h.argument))])
+}
+
+pub fn inlay_hint(h: cells.Hint) -> std.json.Value {
+    let out = [("position", position(h.at)), ("label", list([object([("value", text(h.text))])])), ("kind", number(1))].to_vec()
+    if h.padded { out.push(("paddingLeft", std.json.Value.Bool(true))) }
+    object(out)
+}
+
+pub fn folding_range(f: cells.Fold) -> std.json.Value {
+    object([("startLine", number(f.start)), ("endLine", number(f.end)), ("kind", text(if f.is_comment { "comment" } else { "region" }))])
+}
+
+/// Ranges, each in the next, or an empty one at the position if there are none.
+pub fn selection_range(items: Vec<cells.Range>, at: cells.Position) -> std.json.Value {
+    let out: Option<std.json.Value> = .None
+    let i = items.len()
+    while i > 0 {
+        i -= 1
+        let fields = [("range", range(items[i]))].to_vec()
+        if out is .Some(parent) { fields.push(("parent", parent.clone())) }
+        out = .Some(object(fields))
+    }
+    out ?? object([("range", range(cells.Range { start: at, end: at }))])
+}
+
+/// A quick fix of a document and maybe of its configuration.
+pub fn code_action(f: cells.Fix, uri: str, config_uri: str) -> std.json.Value {
+    let changes: Vec<(str, std.json.Value)> = []
+    if f.config is .Some((at, new)) { changes.push((config_uri.clone(), list([edit(cells.Range { start: at, end: at }, new)]))) }
+    if f.name is .Some(name) { changes.push((uri.clone(), list([edit(f.diagnostic.range, name)]))) }
+    object([
+        ("title", text(f.title)), ("kind", text("quickfix")), ("diagnostics", list([diagnostic(f.diagnostic)]))
+        ("isPreferred", std.json.Value.Bool(f.is_preferred)), ("edit", object([("changes", object(changes))]))
+    ])
+}
+
+/// What the server can do.
+pub fn capabilities(pulls_diagnostics: bool) -> std.json.Value {
+    let yes = std.json.Value.Bool(true)
+    let types: Vec<str> = []
+    for t in cells.TOKEN_TYPES { types.push(t.clone()) }
+    let modifiers: Vec<str> = []
+    for m in cells.TOKEN_MODIFIERS { modifiers.push(m.clone()) }
+    let out = [
+        ("textDocumentSync", object([("openClose", yes.clone()), ("change", number(1))]))
+        ("hoverProvider", yes.clone())
+        ("completionProvider", object([
+            ("triggerCharacters", texts(["."])), ("completionItem", object([("labelDetailsSupport", yes.clone())]))
+        ]))
+        ("signatureHelpProvider", object([("triggerCharacters", texts(["(", ","]))]))
+        ("definitionProvider", yes.clone())
+        ("referencesProvider", yes.clone())
+        ("documentHighlightProvider", yes.clone())
+        ("codeActionProvider", object([("codeActionKinds", texts(["quickfix"]))]))
+        ("documentFormattingProvider", yes.clone())
+        ("documentRangeFormattingProvider", object([("rangesSupport", yes.clone())]))
+        ("renameProvider", object([("prepareProvider", yes.clone())]))
+        ("foldingRangeProvider", yes.clone())
+        ("selectionRangeProvider", yes.clone())
+        ("linkedEditingRangeProvider", yes.clone())
+        ("semanticTokensProvider", object([
+            ("legend", object([("tokenTypes", texts(types)), ("tokenModifiers", texts(modifiers))])), ("full", yes.clone())
+        ]))
+        ("inlayHintProvider", yes)
+        ("workspace", object([("textDocumentContent", object([("schemes", texts([cells.PROTO_SCHEME.clone()]))]))]))
+    ].to_vec()
+    if pulls_diagnostics {
+        let no = std.json.Value.Bool(false)
+        out.push(("diagnosticProvider", object([
+            ("identifier", text("cells")), ("interFileDependencies", no.clone()), ("workspaceDiagnostics", no)
+        ])))
+    }
+    object(out)
+}

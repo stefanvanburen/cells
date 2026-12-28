@@ -3,19 +3,18 @@ default: check
 
 # Run all tests.
 test:
-    go test -race ./...
+    blood test
 
+# Write the answers in the transcripts of testdata anew.
+record:
+    RECORD=1 blood test -k transcripts
 
-# Format all Go files and run automatic fixes.
-fmt:
-    gofmt -w .
-    go fix ./...
-
-# Run the prek hooks: file checks, gofmt, go fix, go vet, staticcheck and
-# tests.
+# Run the prek hooks: file checks, the Blood checker and tests.
 check:
     prek run --all-files
 
-# Install the cells binary.
+# Build the cells binary and install it.
 install:
-    go install ./cmd/cells/...
+    mkdir -p build ~/.local/bin
+    blood build --release -o build/cells
+    install build/cells ~/.local/bin/cells

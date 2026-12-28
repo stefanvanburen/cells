@@ -1,0 +1,505 @@
+namespace cel.eval
+
+/// The variables of a loop under way. Scope 0 stands for those outside of any.
+priv struct Scope {
+    parent: u64
+    fold: cel.plan.Fold
+    accu: Option<cel.value.Value> = .None
+    first: cel.value.Value = .Null
+    second: cel.value.Value = .Null
+    /// Whether the loop is over, so that its variables are out of sight.
+    over: bool = false
+}
+
+pub struct Machine {
+    pub heap: cel.value.Heap
+    costs: cel.cost.Costs
+    scopes: Vec<Scope> = []
+    pub cost: u64 = 0
+}
+
+pub fn Machine.new(env: cel.env.Env) -> Machine {
+    Machine { heap: cel.value.Heap {}, costs: cel.cost.load(env.libraries) }
+}
+
+priv fn Machine.charge(mut m: Machine, cost: u64) fails { cel.value.Halt } {
+    m.cost = m.cost.checked_add(cost) catch { _ => fail cel.value.Halt {} }
+    if m.cost > cel.cost.LIMIT { fail cel.value.Halt {} }
+}
+
+/// Notes which expression failed, unless that is known.
+priv fn blame(node: i64, move v: cel.value.Value) -> cel.value.Value {
+    if v is .Error(e) && e.node == 0 { return .Error(cel.value.Failed { message: e.message.clone(), node }) }
+    v
+}
+
+priv fn Machine.is_local(m: Machine, at: u64, name: str) -> bool {
+    let i = at
+    while i != 0 {
+        let f = m.scopes[i].fold
+        if name == f.accu || !m.scopes[i].over && (name == f.var || name == f.var2) { return true }
+        i = m.scopes[i].parent
+    }
+    false
+}
+
+/// Finds the value of a loop's variable.
+priv fn local(mut m: Machine, env: cel.env.Env, p: cel.plan.Plan, at: u64, name: str) -> Option<cel.value.Value> needs { std.sys.Fs, std.sys.Env } fails { cel.value.Halt } {
+    let i = at
+    while i != 0 {
+        let parent = m.scopes[i].parent
+        if name == m.scopes[i].fold.accu {
+            if m.scopes[i].accu.is_none() {
+                let init = m.scopes[i].fold.init
+                let value = eval(mut m, env, p, init, parent)?
+                m.scopes[i].accu = .Some(value)
+            }
+            return m.scopes[i].accu.clone()
+        }
+        if !m.scopes[i].over {
+            if name == m.scopes[i].fold.var { return .Some(m.scopes[i].first.clone()) }
+            if name == m.scopes[i].fold.var2 { return .Some(m.scopes[i].second.clone()) }
+        }
+        i = parent
+    }
+    .None
+}
+
+/// Whether to read a part of a value or only look whether it is there.
+@derive(std.Eq)
+priv enum Mode { Read, ReadIfPresent, Test }
+
+priv fn missing(mode: Mode, message: str) -> Option<cel.value.Value> fails { cel.value.Failed } {
+    if mode == .Read { fail cel.value.failed(message.clone()) }
+    .None
+}
+
+priv fn read_field(mut m: Machine, env: cel.env.Env, of: cel.value.Value, f: cel.schema.Field, mode: Mode) -> Option<cel.value.Value> fails { cel.value.Failed } {
+    let i = if of is .Message(i) { i } else {
+        if mode != .Read { return .None }
+        fail cel.value.failed("unsupported field selection target: ${if of is .Null { "(structpb.NullValue)NULL_VALUE" } else { m.heap.show(of) }}")
+    }
+    if mode != .Read {
+        if !cel.message.has(m.heap, i, f) { return .None }
+        if mode == .Test { return .Some(.Null) }
+    }
+    .Some(cel.message.get(mut m.heap, env.schema, i, f)?)
+}
+
+priv fn read_part(mut m: Machine, env: cel.env.Env, of: cel.value.Value, key: cel.value.Value, mode: Mode) -> Option<cel.value.Value> fails { cel.value.Failed, cel.value.Halt } {
+    match of {
+        .Unknown => .Some(.Unknown)
+        .Error(e) => fail e.clone()
+        .Map(i) => {
+            if m.heap.maps[i].find(key)? is .Some(j) { return .Some(m.heap.maps[i].values[j].clone()) }
+            missing(mode, "no such key: ${m.heap.show(key)}")?
+        }
+        .List(i) => {
+            let at = match key {
+                .Int(n) => n
+                .Uint(n) => if n <= cel.number.MAX_INT.to_u64() { n.to_i64() } else { fail bad_index(m, key) }
+                .Double(x) => cel.number.to_int_exactly(x) ?? fail bad_index(m, key)
+                _ => fail cel.value.failed("unsupported index type '${cel.value.show_type(m.heap.type_of(key))}' in list")
+            }
+            if at >= 0 && at.to_u64() < m.heap.lists[i].len() { return .Some(m.heap.lists[i][at.to_u64()].clone()) }
+            missing(mode, "index out of bounds: ${m.heap.show(key)}")?
+        }
+        .Message(i) => {
+            let name = if key is .Text(s) { s.clone() } else { fail cel.value.no_overload() }
+            let f = env.schema.field(m.heap.messages[i].name, name) ?? fail cel.value.failed("no such field '$name'")
+            read_field(mut m, env, of, f, mode)?
+        }
+        .Token(i) => {
+            let name = if key is .Text(s) { s.clone() } else { fail cel.value.no_overload() }
+            let v = m.heap.tokens[i].fields.lookup(name) ?? fail cel.value.failed("no such field: $name")
+            if mode != .Read && m.heap.is_zero(v) { return .None }
+            .Some(v)
+        }
+        _ => missing(mode, "no such key: ${m.heap.show(key)}")?
+    }
+}
+
+priv fn bad_index(m: Machine, key: cel.value.Value) -> cel.value.Failed {
+    cel.value.failed("unsupported index value ${m.heap.show(key)} in list")
+}
+
+/// The name of the Go type of a value, which some errors give.
+priv fn go_type(v: cel.value.Value) -> str {
+    match v {
+        .Null => "types.Null"
+        .Bool(_) => "types.Bool"
+        .Int(_) => "types.Int"
+        .Uint(_) => "types.Uint"
+        .Double(_) => "types.Double"
+        .Text(_) => "types.String"
+        .Bytes(_) => "types.Bytes"
+        .Duration(_) => "types.Duration"
+        .Timestamp(_) => "types.Timestamp"
+        .Type(_) => "*types.Type"
+        .List(_) => "*types.sliceList[cel.dev/cel-go/common/types/ref.Val]"
+        .Map(_) => "*types.nativeMap[cel.dev/cel-go/common/types/ref.Val,cel.dev/cel-go/common/types/ref.Val]"
+        .Message(_) => "*types.protoObj"
+        .Optional(_) => "*types.Optional"
+        .Address(_) => "ext.IP"
+        .Block(_) => "ext.CIDR"
+        .Token(_) => "*types.nativeObj"
+        .Unknown => "*types.Unknown"
+        .Error(_) => "*types.Err"
+    }
+}
+
+/// The value a qualifier that is computed comes to.
+priv fn key_value(mut m: Machine, env: cel.env.Env, p: cel.plan.Plan, attribute: u64, at: u64) -> cel.value.Value needs { std.sys.Fs, std.sys.Env } fails { cel.value.Failed, cel.value.Halt } {
+    let v = resolve(mut m, env, p, attribute, at)?
+    match v {
+        .Text(_) | .Bool(_) | .Int(_) | .Uint(_) | .Double(_) | .Unknown => v
+        _ => fail cel.value.failed("invalid qualifier type: ${go_type(v)}")
+    }
+}
+
+/// Follows the qualifiers of an attribute.
+priv fn follow(mut m: Machine, env: cel.env.Env, p: cel.plan.Plan, attribute: u64, at: u64, move of: cel.value.Value) -> cel.value.Value needs { std.sys.Fs, std.sys.Env } fails { cel.value.Failed, cel.value.Halt } {
+    let a = p.attributes[attribute]
+    if a.qualifiers.is_empty() { return of }
+    let optional = false
+    let now = of
+    if now is .Optional(inner) {
+        let i = inner ?? return .Optional(.None)
+        optional = true
+        now = m.heap.optionals[i].clone()
+    }
+    for q in a.qualifiers {
+        let mode: Mode = if q.test_only { .Test } else if optional { .ReadIfPresent } else { .Read }
+        let found = match q.key {
+            .Field(f) => read_field(mut m, env, now, f, mode)?
+            .Named(name) => read_part(mut m, env, now, .Text(name.clone()), mode)?
+            .Constant(v) => read_part(mut m, env, now, v, mode)?
+            .Attribute(k) => {
+                let key = key_value(mut m, env, p, k, at)?
+                if key is .Unknown {
+                    m.charge(1)?
+                    now = .Unknown
+                    continue
+                }
+                read_part(mut m, env, now, key, mode)?
+            }
+        } catch {
+            cel.value.Failed { message, node } => {
+                m.charge(1)?
+                fail cel.value.Failed { message, node }
+            }
+            _ => ?
+        }
+        m.charge(1)?
+        if q.test_only && !optional {
+            now = if found is .Some(.Unknown) { .Unknown } else { .Bool(found.is_some()) }
+        } else {
+            now = found ?? return .Optional(.None)
+        }
+    }
+    if now is .Unknown { return now }
+    if optional { m.heap.optional(now) } else { now }
+}
+
+/// The value of an attribute.
+priv fn resolve(mut m: Machine, env: cel.env.Env, p: cel.plan.Plan, attribute: u64, at: u64) -> cel.value.Value needs { std.sys.Fs, std.sys.Env } fails { cel.value.Failed, cel.value.Halt } {
+    let a = p.attributes[attribute]
+    match a.source {
+        .Choice { condition, yes, no } => {
+            let v = eval(mut m, env, p, condition, at)?
+            match v {
+                .Bool(b) => resolve(mut m, env, p, if b { yes } else { no }, at)?
+                .Unknown => .Unknown
+                .Error(e) => fail e.clone()
+                _ => fail cel.value.no_overload()
+            }
+        }
+        .Operand(node) => {
+            let v = eval(mut m, env, p, node, at)?
+            if v is .Error(e) { fail e.clone() }
+            if v is .Unknown { return .Unknown }
+            follow(mut m, env, p, attribute, at, v)?
+        }
+        .Variable { name, global } => {
+            let is_local = m.is_local(at, name)
+            if (global || !is_local) && env.is_variable(name) {
+                // Nothing can be read from a variable, but what it would be
+                // read by can fail first.
+                for q in a.qualifiers {
+                    if q.key is .Attribute(k) { key_value(mut m, env, p, k, at)? }
+                }
+                return .Unknown
+            }
+            if is_local && !global {
+                let v = local(mut m, env, p, at, name)? ?? cel.value.Value.Unknown
+                if v is .Error(e) { fail e.clone() }
+                if v is .Unknown { return .Unknown }
+                return follow(mut m, env, p, attribute, at, v)?
+            }
+            if a.qualifiers.is_empty() && env.find_type(name) is .Some(t) { return .Type(t) }
+            fail cel.value.failed("no such attribute(s): $name")
+        }
+    }
+}
+
+/// Evaluates the terms of a chain of `&&` or `||`, which the value `ends` ends.
+priv fn eval_logic(mut m: Machine, env: cel.env.Env, p: cel.plan.Plan, id: i64, terms: Vec<u64>, at: u64, ends: bool) -> cel.value.Value needs { std.sys.Fs, std.sys.Env } fails { cel.value.Halt } {
+    let unknown = false
+    let error: Option<cel.value.Value> = .None
+    for t in terms {
+        let v = eval(mut m, env, p, t, at)?
+        match v {
+            .Bool(b) => if b == ends { return .Bool(ends) }
+            .Unknown => { unknown = true }
+            .Error(_) => if error.is_none() { error = .Some(blame(id, v)) }
+            _ => if error.is_none() { error = .Some(blame(id, .Error(cel.value.no_overload()))) }
+        }
+    }
+    if unknown { return .Unknown }
+    error ?? .Bool(!ends)
+}
+
+priv fn eval_equal(mut m: Machine, env: cel.env.Env, p: cel.plan.Plan, l: u64, r: u64, negated: bool, at: u64) -> cel.value.Value needs { std.sys.Fs, std.sys.Env } fails { cel.value.Halt } {
+    let overload = if negated { "not_equals" } else { "equals" }
+    let left = eval(mut m, env, p, l, at)?
+    if left is .Error {
+        let args: Vec<cel.value.Value> = [left.clone(), .Unknown]
+        m.charge(m.costs.of(m.heap, overload, args, left))?
+        return left
+    }
+    let right = eval(mut m, env, p, r, at)?
+    let result: cel.value.Value = if right is .Error { right.clone() } else if left is .Unknown || right is .Unknown { .Unknown } else {
+        .Bool(cel.convert.equal(mut m.heap, env.schema, left, right)? != negated)
+    }
+    let args: Vec<cel.value.Value> = [left, right]
+    m.charge(m.costs.of(m.heap, overload, args, result))?
+    result
+}
+
+/// Evaluates arguments the way cel-go does for a call of that many: `.None`
+/// means the result, which `out` holds alone, is settled without a call.
+priv fn eval_args(mut m: Machine, env: cel.env.Env, p: cel.plan.Plan, c: cel.plan.Call, at: u64, mut out: Vec<cel.value.Value>) -> Option<cel.value.Value> needs { std.sys.Fs, std.sys.Env } fails { cel.value.Halt } {
+    let lax = c.function == cel.ast.NOT_STRICTLY_FALSE || c.function == "__not_strictly_false__"
+    let unknown = false
+    for i in 0..c.args.len() {
+        let v = eval(mut m, env, p, c.args[i], at)?
+        if !lax {
+            if v is .Error {
+                if c.function == cel.ast.LOGICAL_NOT { m.charge(1)? }
+                if !c.variadic && unknown {
+                    let args: Vec<cel.value.Value> = [out[0].clone(), v]
+                    m.charge(m.costs.of(m.heap, c.overload, args, .Unknown))?
+                    return .Some(.Unknown)
+                }
+                return .Some(v)
+            }
+            if v is .Unknown { unknown = true }
+        }
+        out.push(v)
+    }
+    if unknown {
+        m.charge(m.costs.of(m.heap, c.overload, out, .Unknown))?
+        return .Some(.Unknown)
+    }
+    .None
+}
+
+/// What a call comes to because of its regular expression alone.
+priv fn over_limit(env: cel.env.Env, pattern: cel.value.Value) -> Option<cel.value.Value> {
+    if pattern is .Error(_) || pattern is .Unknown { return .Some(pattern.clone()) }
+    let .Text(text) = pattern else { return .None }
+    let size = cel.regex.program_size(text) catch { cel.regex.Error { message } => return .Some(.Error(cel.value.failed(message))) }
+    if size.to_i64() <= env.max_regex { return .None }
+    .Some(.Error(cel.value.failed("regex program size $size exceeds limit of ${env.max_regex}")))
+}
+
+priv fn eval_call(mut m: Machine, env: cel.env.Env, p: cel.plan.Plan, id: i64, c: cel.plan.Call, at: u64) -> cel.value.Value needs { std.sys.Fs, std.sys.Env } fails { cel.value.Halt } {
+    let args: Vec<cel.value.Value> = []
+    if env.max_regex > 0 && cel.plan.takes_regex(c.function) && c.args.len() > 1 {
+        if over_limit(env, eval(mut m, env, p, c.args[1], at)?) is .Some(v) { return v }
+    }
+    if eval_args(mut m, env, p, c, at, mut args)? is .Some(v) { return v }
+    let result = try { if c.grows { grow(mut m.heap, args)? } else { cel.call.call(mut m.heap, env, c.function, c.overload, args)? } } catch {
+        cel.value.Failed { message, node } => cel.value.Value.Error(cel.value.Failed { message, node })
+        _ => ?
+    }
+    let labelled = blame(id, result)
+    m.charge(m.costs.of(m.heap, c.overload, args, labelled))?
+    labelled
+}
+
+/// Adds to the list or map a loop gathers its result in.
+priv fn grow(mut h: cel.value.Heap, args: Vec<cel.value.Value>) -> cel.value.Value fails { cel.value.Failed, cel.value.Halt } {
+    match args[0] {
+        .List(i) => {
+            if args[1] is .List(j) {
+                for k in 0..h.lists[j].len() {
+                    let e = h.lists[j][k].clone()
+                    h.lists[i].push(e)
+                }
+            }
+        }
+        .Map(i) => cel.call.insert(mut h, i, args)?
+        _ => fail cel.value.no_overload()
+    }
+    args[0].clone()
+}
+
+priv fn eval_fold(mut m: Machine, env: cel.env.Env, p: cel.plan.Plan, id: i64, f: cel.plan.Fold, at: u64) -> cel.value.Value needs { std.sys.Fs, std.sys.Env } fails { cel.value.Halt } {
+    let range = eval(mut m, env, p, f.range, at)?
+    if range is .Unknown || range is .Error { return range }
+    m.scopes.push(Scope { parent: at, fold: f.clone() })
+    let here = m.scopes.len() - 1
+    let interrupted = false
+    let failure: Option<cel.value.Value> = .None
+    let count: u64 = match range {
+        .List(i) => m.heap.lists[i].len()
+        .Map(i) => m.heap.maps[i].keys.len()
+        _ => {
+            if (m.heap.size(range) ?? 1) != 0 {
+                failure = .Some(.Error(if f.var2.is_empty() {
+                    cel.value.failed("got '${go_type(range)}', expected iterable type")
+                } else {
+                    cel.value.Failed { message: "unsupported comprehension range type: ${go_type(range)}", node: id }
+                }))
+            }
+            0
+        }
+    }
+    if failure is .Some(v) {
+        m.scopes.truncate(m.scopes.len() - 1)
+        return v.clone()
+    }
+    for i in 0..count {
+        let (first, second): (cel.value.Value, cel.value.Value) = match range {
+            .List(l) => if f.var2.is_empty() { (m.heap.lists[l][i].clone(), .Null) } else { (.Int(i.to_i64()), m.heap.lists[l][i].clone()) }
+            .Map(l) => (m.heap.maps[l].keys[i].clone(), m.heap.maps[l].values[i].clone())
+            _ => (.Null, .Null)
+        }
+        m.scopes[here].first = first
+        m.scopes[here].second = second
+        let going = eval(mut m, env, p, f.condition, here)?
+        if !(going is .Bool(b) && b) {
+            interrupted = going is .Error
+            break
+        }
+        let next = eval(mut m, env, p, f.step, here)?
+        m.scopes[here].accu = .Some(next)
+    }
+    m.scopes[here].over = true
+    let result: cel.value.Value = if interrupted { .Error(cel.value.failed("operation interrupted")) } else { eval(mut m, env, p, f.result, here)? }
+    m.scopes.truncate(m.scopes.len() - 1)
+    result
+}
+
+/// What to do with an element or entry that may be optional.
+priv enum Given { Keep(cel.value.Value), Skip, Misfit }
+
+/// Takes an entry written `?key: value` or `?value` out of its optional.
+priv fn given(h: cel.value.Heap, move v: cel.value.Value, optional: bool) -> Given {
+    if !optional || v is .Unknown { return .Keep(v) }
+    if v is .Optional(inner) {
+        let i = inner ?? return .Skip
+        return .Keep(h.optionals[i].clone())
+    }
+    .Misfit
+}
+
+priv fn misfit(h: cel.value.Heap, id: i64, what: str, v: cel.value.Value) -> cel.value.Value {
+    .Error(cel.value.Failed { message: "cannot initialize optional $what from non-optional value ${h.show(v)}", node: id })
+}
+
+/// Evaluates a step within a scope.
+priv fn eval(mut m: Machine, env: cel.env.Env, p: cel.plan.Plan, node: u64, at: u64) -> cel.value.Value needs { std.sys.Fs, std.sys.Env } fails { cel.value.Halt } {
+    let id = p.nodes[node].id
+    match p.nodes[node].step {
+        .Constant(value) => value.clone()
+        .Attribute(a) => {
+            let v = resolve(mut m, env, p, a, at) catch {
+                cel.value.Failed { message, node } => blame(p.attribute_id(a), .Error(cel.value.Failed { message, node }))
+                _ => ?
+            }
+            if !(p.attributes[a].source is .Choice) { m.charge(1)? }
+            v
+        }
+        .Test(a) => {
+            let v = resolve(mut m, env, p, a, at) catch {
+                cel.value.Failed { message, node } => blame(id, .Error(cel.value.Failed { message, node }))
+                _ => ?
+            }
+            m.charge(1)?
+            if v is .Optional(inner) { .Bool(inner.is_some()) } else { v }
+        }
+        .And(terms) => eval_logic(mut m, env, p, id, terms, at, false)?
+        .Or(terms) => eval_logic(mut m, env, p, id, terms, at, true)?
+        .Equal { left, right, negated } => eval_equal(mut m, env, p, left, right, negated, at)?
+        .Call(c) => eval_call(mut m, env, p, id, c, at)?
+        .List { elements, optional, any_optional } => {
+            let out: Vec<cel.value.Value> = []
+            let unknown = false
+            for i in 0..elements.len() {
+                let v = eval(mut m, env, p, elements[i], at)?
+                if v is .Error { return v }
+                if v is .Unknown { unknown = true }
+                match given(m.heap, v.clone(), any_optional && optional[i]) {
+                    .Keep(x) => out.push(x)
+                    .Skip => {}
+                    .Misfit => return misfit(m.heap, id, "list element", v)
+                }
+            }
+            m.charge(10)?
+            if unknown { .Unknown } else { m.heap.list(out) }
+        }
+        .MapLiteral { entries, .. } => {
+            let out = cel.value.Entries.new()
+            let unknown = false
+            for e in entries {
+                let key = eval(mut m, env, p, e.key, at)?
+                if key is .Error { return key }
+                let v = eval(mut m, env, p, e.value, at)?
+                if v is .Error { return v }
+                if key is .Unknown || v is .Unknown { unknown = true }
+                match given(m.heap, v.clone(), e.optional) {
+                    .Keep(x) => if !(key is .Unknown) { out.set(key, x)? }
+                    .Skip => out.remove(key)?
+                    .Misfit => return misfit(m.heap, id, "entry '${m.heap.show(key)}'", v)
+                }
+            }
+            m.charge(30)?
+            if unknown { .Unknown } else { m.heap.map(out) }
+        }
+        .Message { name, fields, .. } => {
+            let out: Vec<(str, cel.value.Value)> = []
+            let unknown = false
+            for f in fields {
+                let v = eval(mut m, env, p, f.value, at)?
+                if v is .Error { return v }
+                if v is .Unknown { unknown = true }
+                match given(m.heap, v.clone(), f.optional) {
+                    .Keep(x) => out.push((f.name.clone(), x))
+                    .Skip => {}
+                    .Misfit => return misfit(m.heap, id, "entry '${f.name}'", v)
+                }
+            }
+            let result: cel.value.Value = if unknown { .Unknown } else {
+                try { if name == cel.token.NAME { cel.ext.make_token(mut m.heap, out)? } else { cel.message.build(mut m.heap, env.schema, name, out)? } } catch {
+                    cel.value.Failed { message, node } => blame(id, .Error(cel.value.Failed { message, node }))
+                    _ => ?
+                }
+            }
+            m.charge(40)?
+            result
+        }
+        .Fold(f) => eval_fold(mut m, env, p, id, f, at)?
+    }
+}
+
+/// Evaluates an expression with every variable unknown. The value is part of the
+/// heap, which the next run empties.
+pub fn run(mut m: Machine, env: cel.env.Env, p: cel.plan.Plan) -> cel.value.Value needs { std.sys.Fs, std.sys.Env } fails { cel.value.Halt } {
+    let nothing = cel.plan.Fold { range: 0, var: "", var2: "", accu: "", init: 0, condition: 0, step: 0, result: 0 }
+    m.heap = cel.value.Heap {}
+    m.cost = 0
+    m.scopes = [Scope { parent: 0, fold: nothing }]
+    eval(mut m, env, p, p.root, 0)?
+}

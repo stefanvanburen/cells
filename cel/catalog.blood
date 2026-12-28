@@ -1,0 +1,131 @@
+namespace cel.catalog
+
+/// A name there is, and how to get it if it is not there yet.
+pub struct Symbol {
+    pub name: str
+    pub option: str = ""
+}
+
+/// The names to suggest in place of ones that mean nothing.
+pub struct Catalog {
+    symbols: Vec<Symbol> = []
+    by_name: Map<str, u64>
+}
+
+/// What the optional library would add.
+priv const OPTIONAL: [str; 8] = [
+    "optional", "optional_type", "optional.none", "optional.of", "optional.ofNonZeroValue", "optMap", "optFlatMap"
+    "optSelect"
+]
+
+priv const TYPES: [str; 12] = [
+    "bool", "bytes", "double", "google.protobuf.Duration", "int", "list", "map", "null_type", "string"
+    "google.protobuf.Timestamp", "type", "uint"
+]
+
+priv fn Catalog.add(mut c: Catalog, name: str, option: str) {
+    if name.is_empty() { return }
+    c.by_name.insert(name.clone(), c.symbols.len())
+    c.symbols.push(Symbol { name: name.clone(), option: option.clone() })
+}
+
+priv fn is_context_field(env: cel.env.Env, name: str) -> bool {
+    let of = env.context.clone() ?? return false
+    let .Some(m) = env.schema.messages.get_view(of) else { return false }
+    m.fields.any({ f => (if env.schema.json_names { f.json_name } else { f.name }) == name })
+}
+
+pub fn build(env: cel.env.Env) -> Catalog {
+    let c = Catalog { by_name: Map.new() }
+    // CEL lists what an environment declares by building each of its libraries
+    // alone, which regex, needing optional, does not survive.
+    if env.libraries.contains("regex") { return c }
+    // Nor does it list the variables a context message gives.
+    for v in env.variables {
+        if !is_context_field(env, v.name) { c.add(v.name, "") }
+    }
+    c.add(env.container, "")
+    for full in env.aliases.values() { c.add(full, "") }
+    for name in env.functions.keys() { c.add(name, "") }
+    for name in TYPES { c.add(name, "") }
+    for m in env.macros { c.add(m.name, "") }
+    if !env.libraries.contains("optional") {
+        for name in OPTIONAL { c.add(name, "cel.OptionalTypes()") }
+    }
+    c
+}
+
+/// How many letters to insert, remove, change or swap to turn one name into
+/// another, or none if they are nothing alike.
+pub fn distance(a: str, b: str) -> Option<u64> {
+    let x = cel.lex.Source.new(a).runes
+    let y = cel.lex.Source.new(b).runes
+    let n = x.len()
+    let m = y.len()
+    if n == 0 { return .Some(m) }
+    if m == 0 { return .Some(n) }
+    if n >= 16 && n * 2 >= m * 3 { return .Some(n - m) }
+    if m >= 16 && m * 2 >= n * 3 { return .Some(m - n) }
+    if n * m > 4096 { return .None }
+    let threshold = std.num.max(n, m) / 3
+    let w = m + 1
+    let d: Vec<u64> = Vec.filled((n + 1) * w, 0)
+    for i in 0..n + 1 { d[i * w] = i }
+    for j in 0..w { d[j] = j }
+    for i in 1..n + 1 {
+        let least = d[i * w]
+        for j in 1..w {
+            let cost = if x[i - 1] == y[j - 1] { 0u64 } else { 1u64 }
+            let best = std.num.min(std.num.min(d[(i - 1) * w + j], d[i * w + j - 1]) + 1, d[(i - 1) * w + j - 1] + cost)
+            if i > 1 && j > 1 && x[i - 1] == y[j - 2] && x[i - 2] == y[j - 1] {
+                best = std.num.min(best, d[(i - 2) * w + j - 2] + 1)
+            }
+            d[i * w + j] = best
+            least = std.num.min(least, best)
+        }
+        if least > threshold { return .None }
+    }
+    .Some(d[n * w + m])
+}
+
+/// Keeps the two symbols that come first by length and then by name.
+priv fn shortest(move found: Vec<Symbol>) -> Vec<Symbol> {
+    found.sort_by_key(|s| (s.name.len(), s.name.clone()))
+    found.truncate(2)
+    found
+}
+
+/// Finds the symbols `name` is, or may have been meant to be: at most two.
+pub fn Catalog.find(c: Catalog, name: str) -> Vec<Symbol> {
+    if name.is_empty() { return [] }
+    if c.by_name.lookup(name) is .Some(i) { return [c.symbols[i].clone()] }
+    let n = name.len()
+    let limit = if n <= 3 { 1u64 } else if n > 8 { n / 3 } else { 2u64 }
+    let dotted = name.contains(".")
+    let seen: Set<str> = Set.new()
+    let near: Vec<Symbol> = []
+    let extending: Vec<Symbol> = []
+    let least = limit + 1
+    for s in c.symbols {
+        if seen.contains(s.name) || s.name.contains(".") != dotted { continue }
+        seen.insert(s.name.clone())
+        if n >= 2 && s.name.starts_with(name) { extending.push(s.clone()) }
+        let far = distance(name, s.name) ?? continue
+        if far > limit || far > least { continue }
+        if far < least {
+            least = far
+            near.clear()
+        }
+        near.push(s.clone())
+    }
+    if near.is_empty() { shortest(extending) } else { shortest(near) }
+}
+
+/// What to add to a message about `name`, given what [Catalog.find] found.
+pub fn suggest(name: str, found: Vec<Symbol>) -> str {
+    if found.is_empty() { return "" }
+    let s = found[0]
+    if found.len() > 1 { return " (did you mean '${s.name}' or '${found[1].name}'?)" }
+    if s.name == name { return if s.option.is_empty() { "" } else { " (enable with `${s.option}`)" } }
+    if s.option.is_empty() { " (did you mean '${s.name}'?)" } else { " (did you mean '${s.name}'?, enable with `${s.option}`)" }
+}

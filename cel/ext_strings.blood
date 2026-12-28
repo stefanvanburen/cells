@@ -1,0 +1,287 @@
+namespace cel.ext
+
+/// The code points of a string, each as a string of its own.
+priv fn split_chars(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let end = at + std.text.decode_char(s, at).len
+        out.push(s[at..end].clone())
+        at = end
+    }
+    out
+}
+
+priv fn join(parts: [str], separator: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..parts.len {
+        if i > 0 { out.push_str(separator) }
+        out.push_str(parts[i])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn out_of_range(i: i64) -> cel.value.Failed { cel.value.failed("index out of range: $i") }
+
+priv fn matches_at(chars: Vec<str>, at: u64, sub: Vec<str>) -> bool {
+    for j in 0..sub.len() {
+        if chars[at + j] != sub[j] { return false }
+    }
+    true
+}
+
+priv fn index_of(s: str, sub: str, from: i64, backwards: bool) -> i64 fails { cel.value.Failed } {
+    if from < 0 { fail out_of_range(from) }
+    let chars = split_chars(s)
+    let n = chars.len().to_i64()
+    if sub.is_empty() { return std.num.min(from, n) }
+    if from >= n { return -1 }
+    let wanted = split_chars(sub)
+    let last = n - wanted.len().to_i64()
+    if backwards {
+        let i = std.num.min(from, last)
+        while i >= 0 {
+            if matches_at(chars, i.to_u64(), wanted) { return i }
+            i -= 1
+        }
+        return -1
+    }
+    for i in from..last + 1 {
+        if matches_at(chars, i.to_u64(), wanted) { return i }
+    }
+    -1
+}
+
+/// Splits into at most `limit` parts, or any number if that is negative.
+priv fn split(s: str, separator: str, limit: i64) -> Vec<str> {
+    if limit == 0 { return [] }
+    let out: Vec<str> = []
+    if separator.is_empty() {
+        let chars = split_chars(s)
+        if limit < 0 || limit >= chars.len().to_i64() { return chars }
+        let kept = (limit - 1).to_u64()
+        for i in 0..kept { out.push(chars[i].clone()) }
+        out.push(join(chars[kept..chars.len()], ""))
+        return out
+    }
+    let at: u64 = 0
+    while limit < 0 || out.len().to_i64() < limit - 1 {
+        let found = s.find_from(separator, at) ?? break
+        out.push(s[at..found].clone())
+        at = found + separator.len()
+    }
+    out.push(s[at..s.len()].clone())
+    out
+}
+
+/// Replaces the first `limit` occurrences, or all if that is negative. Nothing
+/// occurs before every code point and at the end.
+priv fn replace(s: str, old: str, new: str, limit: i64) -> str {
+    if old == new || limit == 0 { return s.clone() }
+    let out = std.bytes.Bytes.new()
+    if old.is_empty() {
+        let left = limit
+        for c in split_chars(s) {
+            if left != 0 {
+                out.push_str(new)
+                if left > 0 { left -= 1 }
+            }
+            out.push_str(c)
+        }
+        if left != 0 { out.push_str(new) }
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    let parts = split(s, old, if limit < 0 || limit == cel.number.MAX_INT { -1 } else { limit + 1 })
+    join(parts[0..parts.len()], new)
+}
+
+priv fn quote(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("\"")
+    for c in split_chars(s) {
+        match c {
+            "\u{7}" => out.push_str("\\a")
+            "\u{8}" => out.push_str("\\b")
+            "\u{c}" => out.push_str("\\f")
+            "\n" => out.push_str("\\n")
+            "\r" => out.push_str("\\r")
+            "\t" => out.push_str("\\t")
+            "\u{b}" => out.push_str("\\v")
+            "\\" => out.push_str("\\\\")
+            "\"" => out.push_str("\\\"")
+            _ => out.push_str(c)
+        }
+    }
+    out.push_str("\"")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Characters Unicode counts as white space.
+priv fn is_space(c: str) -> bool {
+    match c {
+        " " | "\t" | "\n" | "\u{b}" | "\u{c}" | "\r" | "\u{85}" | "\u{a0}" | "\u{1680}" | "\u{2028}" | "\u{2029}" | "\u{202f}" | "\u{205f}" | "\u{3000}" => true
+        _ => c >= "\u{2000}" && c <= "\u{200a}"
+    }
+}
+
+priv fn trim(s: str) -> str {
+    let chars = split_chars(s)
+    let start: u64 = 0
+    let end = chars.len()
+    while start < end && is_space(chars[start]) { start += 1 }
+    while end > start && is_space(chars[end - 1]) { end -= 1 }
+    join(chars[start..end], "")
+}
+
+/// Converts a value to a string the way older versions of `join` do.
+priv fn native_text(h: cel.value.Heap, v: cel.value.Value) -> str fails { cel.value.Failed } {
+    let from = match v {
+        .Text(s) => return s.clone()
+        .Address(a) => return a.format()
+        .Block(b) => return b.format()
+        .Optional(inner) => {
+            let i = inner ?? fail cel.value.failed("optional.none() dereference")
+            return native_text(h, h.optionals[i])?
+        }
+        .Int(_) | .Uint(_) => fail cel.value.failed("unsupported type conversion from '${h.type_name(v)}' to string")
+        .Type(_) => fail cel.value.failed("type conversion not supported for 'type'")
+        .Double(_) => "Double"
+        .Bool(_) => "bool"
+        .Bytes(_) => "Bytes"
+        .Duration(_) => "'Duration'"
+        .Timestamp(_) => "'Timestamp'"
+        .List(_) => "list"
+        .Map(_) => "map"
+        .Message(_) => "'*dynamicpb.Message'"
+        _ => "'${h.type_name(v)}'"
+    }
+    fail cel.value.failed("type conversion error from $from to 'string'")
+}
+
+pub fn strings(mut h: cel.value.Heap, env: cel.env.Env, function: str, args: Vec<cel.value.Value>) -> cel.value.Value fails { cel.value.Failed, cel.value.Halt } {
+    let s = text(args[0])
+    let given = args.len()
+    match function {
+        "charAt" => {
+            let i = int(args[1])
+            let chars = split_chars(s)
+            if i < 0 || i > chars.len().to_i64() { fail out_of_range(i) }
+            .Text(if i.to_u64() == chars.len() { "" } else { chars[i.to_u64()].clone() })
+        }
+        "indexOf" => .Int(index_of(s, text(args[1]), if given > 2 { int(args[2]) } else { 0 }, false)?)
+        "lastIndexOf" => {
+            let sub = text(args[1])
+            if given > 2 { return .Int(index_of(s, sub, int(args[2]), true)?) }
+            let n = split_chars(s).len().to_i64()
+            if !sub.is_empty() && s.len() < sub.len() { return .Int(-1) }
+            .Int(if sub.is_empty() { n } else { index_of(s, sub, n - 1, true)? })
+        }
+        "lowerAscii" => .Text(std.text.ascii_lower_str(s))
+        "upperAscii" => .Text(std.text.ascii_upper_str(s))
+        "replace" => .Text(replace(s, text(args[1]), text(args[2]), if given > 3 { int(args[3]) } else { -1 }))
+        "split" => {
+            let parts = split(s, text(args[1]), if given > 2 { int(args[2]) } else { -1 })
+            h.texts(parts)
+        }
+        "substring" => {
+            let chars = split_chars(s)
+            let n = chars.len().to_i64()
+            let start = int(args[1])
+            let end = if given > 2 { int(args[2]) } else { n }
+            if given > 2 && start > end { fail cel.value.failed("invalid substring range. start: $start, end: $end") }
+            if start < 0 || start > n { fail out_of_range(start) }
+            if end < 0 || end > n { fail out_of_range(end) }
+            .Text(join(chars[start.to_u64()..end.to_u64()], ""))
+        }
+        "trim" => .Text(trim(s))
+        "reverse" => {
+            let chars = split_chars(s)
+            chars.reverse()
+            .Text(join(chars[0..chars.len()], ""))
+        }
+        "strings.quote" => .Text(quote(s))
+        "join" => {
+            let parts: Vec<str> = []
+            for e in elements(h, args[0]) {
+                if e is .Text(part) { parts.push(part.clone()) } else if (env.libraries.lookup("strings") ?? 0) >= 2 {
+                    fail cel.value.failed("join: invalid input: ${h.show(e)}")
+                } else { parts.push(native_text(h, e)?) }
+            }
+            .Text(join(parts[0..parts.len()], if given > 1 { text(args[1]) } else { "" }))
+        }
+        _ => fail cel.value.failed("no such overload: $function")
+    }
+}
+
+priv fn group(s: str, at: Option<(u64, u64)>) -> str {
+    let (start, end) = at ?? return ""
+    s[start..end].clone()
+}
+
+/// Fills in the groups a replacement refers to, as in `\1`.
+priv fn expand(s: str, found: Vec<Option<(u64, u64)>>, replacement: str) -> str fails { cel.value.Failed } {
+    let out = std.bytes.Bytes.new()
+    let chars = split_chars(replacement)
+    let i: u64 = 0
+    while i < chars.len() {
+        if chars[i] != "\\" {
+            out.push_str(chars[i])
+            i += 1
+            continue
+        }
+        if i + 1 == chars.len() { fail cel.value.failed("invalid replacement string: '$replacement' \\ not allowed at end") }
+        let next = chars[i + 1].clone()
+        i += 2
+        if next == "\\" {
+            out.push_str(next)
+            continue
+        }
+        if next < "0" || next > "9" || next.len() > 1 { fail cel.value.failed("invalid replacement string: '$replacement' \\ must be followed by a digit or \\") }
+        let n = cel.number.parse_uint(next) ?? 0
+        if n >= found.len() {
+            fail cel.value.failed("replacement string references group $n but regex has only ${found.len() - 1} group(s)")
+        }
+        out.push_str(group(s, found[n]))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn regex(mut h: cel.value.Heap, function: str, args: Vec<cel.value.Value>) -> cel.value.Value fails { cel.value.Failed } {
+    let s = text(args[0])
+    let pattern = text(args[1])
+    let limit = if args.len() > 3 { int(args[3]) } else { -1 }
+    if limit == 0 { return .Text(s) }
+    let r = cel.call.compile(pattern)?
+    if function == "regex.replace" {
+        let out = std.bytes.Bytes.new()
+        let last: u64 = 0
+        let count: i64 = 0
+        for m in r.find_all(s, -1) {
+            if limit > 0 && count >= limit { break }
+            let new = expand(s, m, text(args[2]))?
+            let (start, end) = m[0] ?? (last, last)
+            out.push_str(s[last..start])
+            out.push_str(new)
+            last = end
+            count += 1
+        }
+        out.push_str(s[last..s.len()])
+        return .Text(std.text.from_utf8_lossy(out.view_of()))
+    }
+    if r.group_count() > 1 {
+        fail cel.value.failed("regular expression has more than one capturing group: ${cel.quote.quote(pattern)}")
+    }
+    let which = r.group_count()
+    if function == "regex.extract" {
+        let all = r.find_all(s, 1)
+        if all.is_empty() { return .Optional(.None) }
+        let found = group(s, all[0][which])
+        return if which == 1 && found.is_empty() { .Optional(.None) } else { h.optional(.Text(found)) }
+    }
+    let out: Vec<str> = []
+    for m in r.find_all(s, -1) {
+        let found = group(s, m[which])
+        if which == 0 || !found.is_empty() { out.push(found) }
+    }
+    h.texts(out)
+}

@@ -1,0 +1,321 @@
+namespace cel.lex
+
+/// A token type, numbered as cel-go's generated lexer numbers them.
+pub const EOF: i64 = -1
+pub const EQUALS: i64 = 1
+pub const NOT_EQUALS: i64 = 2
+pub const IN: i64 = 3
+pub const LESS: i64 = 4
+pub const LESS_EQUALS: i64 = 5
+pub const GREATER_EQUALS: i64 = 6
+pub const GREATER: i64 = 7
+pub const LOGICAL_AND: i64 = 8
+pub const LOGICAL_OR: i64 = 9
+pub const LBRACKET: i64 = 10
+pub const RBRACKET: i64 = 11
+pub const LBRACE: i64 = 12
+pub const RBRACE: i64 = 13
+pub const LPAREN: i64 = 14
+pub const RPAREN: i64 = 15
+pub const DOT: i64 = 16
+pub const COMMA: i64 = 17
+pub const MINUS: i64 = 18
+pub const EXCLAM: i64 = 19
+pub const QUESTIONMARK: i64 = 20
+pub const COLON: i64 = 21
+pub const PLUS: i64 = 22
+pub const STAR: i64 = 23
+pub const SLASH: i64 = 24
+pub const PERCENT: i64 = 25
+pub const CEL_TRUE: i64 = 26
+pub const CEL_FALSE: i64 = 27
+pub const NUL: i64 = 28
+pub const WHITESPACE: i64 = 29
+pub const COMMENT: i64 = 30
+pub const NUM_FLOAT: i64 = 31
+pub const NUM_INT: i64 = 32
+pub const NUM_UINT: i64 = 33
+pub const STRING: i64 = 34
+pub const BYTES: i64 = 35
+pub const IDENTIFIER: i64 = 36
+pub const ESC_IDENTIFIER: i64 = 37
+
+/// A half-open range of code points in a [Source] and the type of its token.
+@derive(Copy, Eq, Show)
+pub struct Token {
+    pub kind: i64
+    pub start: u64
+    pub end: u64
+}
+
+/// Text no token matches, as a half-open range of code points.
+@derive(Copy, Eq, Show)
+pub struct Unrecognized {
+    pub start: u64
+    pub end: u64
+}
+
+pub struct Lexed {
+    pub tokens: Vec<Token>
+    pub errors: Vec<Unrecognized>
+}
+
+/// Text along with its code points, which CEL measures positions in.
+pub struct Source {
+    pub text: str
+    pub runes: Vec<u32>
+    /// The byte offset of each code point, then the length of the text.
+    pub offsets: Vec<u64>
+}
+
+pub fn Source.new(text: str) -> Source {
+    let runes: Vec<u32> = []
+    let offsets: Vec<u64> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let c: u32 = d.c
+        runes.push(c)
+        offsets.push(at)
+        at += d.len
+    }
+    offsets.push(at)
+    Source { text: text.clone(), runes, offsets }
+}
+
+/// The text between two code points.
+pub fn Source.slice(s: Source, start: u64, end: u64) -> str {
+    s.text[s.offsets[start]..s.offsets[end]].clone()
+}
+
+/// Where scanning one token pattern ended: `accept` is the end of the longest
+/// match, if any, and `dead` the code point no longer match could include.
+@derive(Copy)
+priv struct Scan {
+    accept: Option<u64>
+    dead: u64
+}
+
+priv fn rune_at(r: [u32], i: u64) -> u32 { if i < r.len() { r[i] } else { std.u32.MAX } }
+
+pub fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+pub fn is_letter(c: u32) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn is_hex(c: u32) -> bool { is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+
+pub fn is_ident_part(c: u32) -> bool { is_letter(c) || is_digit(c) || c == '_' }
+
+priv fn is_space(c: u32) -> bool { c == '\t' || c == ' ' || c == '\r' || c == '\n' || c == 12 }
+
+priv fn skip_digits(r: [u32], from: u64) -> u64 {
+    let i = from
+    while is_digit(rune_at(r, i)) { i += 1 }
+    i
+}
+
+priv fn skip_hex(r: [u32], from: u64) -> u64 {
+    let i = from
+    while is_hex(rune_at(r, i)) { i += 1 }
+    i
+}
+
+/// Scans the escape sequence whose backslash is at `at`.
+priv fn scan_escape(r: [u32], at: u64) -> Scan {
+    let c = rune_at(r, at + 1)
+    let digits: u64 = 0
+    if c == 'x' || c == 'X' {
+        digits = 2
+    } else if c == 'u' {
+        digits = 4
+    } else if c == 'U' {
+        digits = 8
+    } else if c >= '0' && c <= '3' {
+        for i in at + 2..at + 4 {
+            let d = rune_at(r, i)
+            if d < '0' || d > '7' { return Scan { accept: .None, dead: i } }
+        }
+        return Scan { accept: .Some(at + 4), dead: at + 4 }
+    } else if c == 'a' || c == 'b' || c == 'f' || c == 'n' || c == 'r' || c == 't' || c == 'v' || c == '"' || c == '\'' || c == '\\' || c == '?' || c == '`' {
+        return Scan { accept: .Some(at + 2), dead: at + 2 }
+    } else {
+        return Scan { accept: .None, dead: at + 1 }
+    }
+    for i in at + 2..at + 2 + digits {
+        if !is_hex(rune_at(r, i)) { return Scan { accept: .None, dead: i } }
+    }
+    Scan { accept: .Some(at + 2 + digits), dead: at + 2 + digits }
+}
+
+/// Scans a string that opens with `width` quotes at `open`.
+priv fn scan_quoted(r: [u32], open: u64, width: u64, raw: bool) -> Scan {
+    let quote = rune_at(r, open)
+    for i in open..open + width {
+        if rune_at(r, i) != quote { return Scan { accept: .None, dead: i } }
+    }
+    let i = open + width
+    while i < r.len() {
+        let c = r[i]
+        if width == 1 && (c == '\n' || c == '\r') { return Scan { accept: .None, dead: i } }
+        if c == quote && (width == 1 || (rune_at(r, i + 1) == quote && rune_at(r, i + 2) == quote)) {
+            return Scan { accept: .Some(i + width), dead: i + width }
+        }
+        if c == '\\' && !raw {
+            let escape = scan_escape(r, i)
+            let .Some(end) = escape.accept else { return escape }
+            i = end
+        } else {
+            i += 1
+        }
+    }
+    Scan { accept: .None, dead: r.len() }
+}
+
+priv fn longest(a: Scan, b: Scan) -> Scan {
+    let accept = match a.accept {
+        .Some(x) => match b.accept {
+            .Some(y) => Option<u64>.Some(if y > x { y } else { x })
+            .None => a.accept
+        }
+        .None => b.accept
+    }
+    Scan { accept, dead: if b.dead > a.dead { b.dead } else { a.dead } }
+}
+
+/// Scans a string literal at `at`, whose raw prefix is optional.
+priv fn scan_string(r: [u32], at: u64) -> Scan {
+    let c = rune_at(r, at)
+    let raw = c == 'r' || c == 'R'
+    let open = if raw { at + 1 } else { at }
+    let quote = rune_at(r, open)
+    if quote != '"' && quote != '\'' { return Scan { accept: .None, dead: open } }
+    longest(scan_quoted(r, open, 1, raw), scan_quoted(r, open, 3, raw))
+}
+
+priv fn scan_number(r: [u32], at: u64) -> Token {
+    let whole = skip_digits(r, at)
+    let end = whole
+    let kind = NUM_INT
+    if rune_at(r, end) == '.' && is_digit(rune_at(r, end + 1)) {
+        end = skip_digits(r, end + 1)
+        kind = NUM_FLOAT
+    }
+    let e = rune_at(r, end)
+    if e == 'e' || e == 'E' {
+        let sign = rune_at(r, end + 1)
+        let digits = if sign == '+' || sign == '-' { end + 2 } else { end + 1 }
+        let after = skip_digits(r, digits)
+        if after > digits { return Token { kind: NUM_FLOAT, start: at, end: after } }
+    }
+    if kind == NUM_FLOAT { return Token { kind, start: at, end } }
+    if rune_at(r, at) == '0' && rune_at(r, at + 1) == 'x' {
+        let after = skip_hex(r, at + 2)
+        if after > at + 2 { end = after }
+    }
+    let u = rune_at(r, end)
+    if u == 'u' || u == 'U' { return Token { kind: NUM_UINT, start: at, end: end + 1 } }
+    Token { kind: NUM_INT, start: at, end }
+}
+
+priv fn word_kind(word: str) -> i64 {
+    match word {
+        "in" => IN
+        "true" => CEL_TRUE
+        "false" => CEL_FALSE
+        "null" => NUL
+        _ => IDENTIFIER
+    }
+}
+
+priv fn punctuation(c: u32) -> Option<i64> {
+    if c == '[' { return .Some(LBRACKET) }
+    if c == ']' { return .Some(RBRACKET) }
+    if c == '{' { return .Some(LBRACE) }
+    if c == '}' { return .Some(RBRACE) }
+    if c == '(' { return .Some(LPAREN) }
+    if c == ')' { return .Some(RPAREN) }
+    if c == '.' { return .Some(DOT) }
+    if c == ',' { return .Some(COMMA) }
+    if c == '-' { return .Some(MINUS) }
+    if c == '!' { return .Some(EXCLAM) }
+    if c == '?' { return .Some(QUESTIONMARK) }
+    if c == ':' { return .Some(COLON) }
+    if c == '+' { return .Some(PLUS) }
+    if c == '*' { return .Some(STAR) }
+    if c == '/' { return .Some(SLASH) }
+    if c == '%' { return .Some(PERCENT) }
+    if c == '<' { return .Some(LESS) }
+    if c == '>' { return .Some(GREATER) }
+    .None
+}
+
+priv fn pair(c: u32, next: u32) -> Option<i64> {
+    if next == '=' {
+        if c == '=' { return .Some(EQUALS) }
+        if c == '!' { return .Some(NOT_EQUALS) }
+        if c == '<' { return .Some(LESS_EQUALS) }
+        if c == '>' { return .Some(GREATER_EQUALS) }
+    }
+    if c == '&' && next == '&' { return .Some(LOGICAL_AND) }
+    if c == '|' && next == '|' { return .Some(LOGICAL_OR) }
+    .None
+}
+
+/// Scans the token at `at`, or finds how far text that starts none extends.
+priv fn scan_token(s: Source, at: u64) -> Result<Token, Unrecognized> {
+    let r = s.runes.view_of()
+    let c = r[at]
+    let next = rune_at(r, at + 1)
+    if is_space(c) {
+        let end = at
+        while is_space(rune_at(r, end)) { end += 1 }
+        return .Ok(Token { kind: WHITESPACE, start: at, end })
+    }
+    if c == '/' && next == '/' {
+        let end = at
+        while end < r.len() && r[end] != '\n' { end += 1 }
+        return .Ok(Token { kind: COMMENT, start: at, end })
+    }
+    if is_digit(c) || (c == '.' && is_digit(next)) { return .Ok(scan_number(r, at)) }
+    let dead = at
+    let string = scan_string(r, at)
+    if string.accept is .Some(end) { return .Ok(Token { kind: STRING, start: at, end }) }
+    if string.dead > dead { dead = string.dead }
+    if c == 'b' || c == 'B' {
+        let bytes = scan_string(r, at + 1)
+        if bytes.accept is .Some(end) { return .Ok(Token { kind: BYTES, start: at, end }) }
+    }
+    if is_letter(c) || c == '_' {
+        let end = at
+        while is_ident_part(rune_at(r, end)) { end += 1 }
+        return .Ok(Token { kind: word_kind(s.slice(at, end)), start: at, end })
+    }
+    if c == '`' {
+        let end = at + 1
+        while is_ident_part(rune_at(r, end)) || rune_at(r, end) == '.' || rune_at(r, end) == '-' || rune_at(r, end) == '/' || rune_at(r, end) == ' ' {
+            end += 1
+        }
+        if end > at + 1 && rune_at(r, end) == '`' { return .Ok(Token { kind: ESC_IDENTIFIER, start: at, end: end + 1 }) }
+        dead = end
+    }
+    if pair(c, next) is .Some(kind) { return .Ok(Token { kind, start: at, end: at + 2 }) }
+    if punctuation(c) is .Some(kind) { return .Ok(Token { kind, start: at, end: at + 1 }) }
+    if c == '=' || c == '&' || c == '|' { dead = at + 1 }
+    .Err(Unrecognized { start: at, end: if dead < r.len() { dead + 1 } else { r.len() } })
+}
+
+/// Splits a source into tokens, whitespace and comments included and the end
+/// of the input left out. Text that starts no token is skipped, along with
+/// the code point that ruled the last candidate out.
+pub fn lex(s: Source) -> Lexed {
+    let tokens: Vec<Token> = []
+    let errors: Vec<Unrecognized> = []
+    let at: u64 = 0
+    while at < s.runes.len() {
+        match scan_token(s, at) {
+            .Ok(t) => { tokens.push(t); at = t.end }
+            .Err(e) => { errors.push(e); at = e.end }
+        }
+    }
+    Lexed { tokens, errors }
+}

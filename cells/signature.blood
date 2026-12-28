@@ -1,0 +1,137 @@
+namespace cells
+
+/// A type in a signature, where that of a type has no parameters.
+priv fn describe(t: cel.types.Type) -> str { if t.kind == .Type { "type" } else { t.show() } }
+
+priv fn join(list: Vec<str>) -> str {
+    let out = ""
+    for i in 0..list.len() {
+        if i > 0 { out.push(", ") }
+        out.push(list[i])
+    }
+    out
+}
+
+/// One of the ways to call a function, such as `string.contains(string) -> bool`.
+pub fn signature(name: str, o: cel.decls.Overload) -> str {
+    let args: Vec<str> = []
+    for a in o.args { args.push(describe(a)) }
+    let result = describe(o.result)
+    let called = name.clone()
+    if operator_text(name) is .Some(text) {
+        if !text.is_empty() { called = text }
+        if args.len() == 1 { return "$called${args[0]} -> $result" }
+        if name == cel.ast.INDEX && args.len() == 2 { return "${args[0]}[${args[1]}] -> $result" }
+        if args.len() == 2 { return "${args[0]} $called ${args[1]} -> $result" }
+        if name == cel.ast.CONDITIONAL { return "bool ? <T> : <T> -> <T>" }
+    }
+    if !o.member || args.is_empty() { return "$called(${join(args)}) -> $result" }
+    "${args[0]}.$called(${join(args[1..args.len()].to_vec())}) -> $result"
+}
+
+/// The parameters in the signature of a function.
+priv fn parameters(signature: str, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let open = signature.find("$name(") ?? return out
+    let rest = signature[open + name.len() + 1..signature.len()].clone()
+    let arrow = rest.find(" -> ") ?? rest.len()
+    let close = rest[0..arrow].rfind(")") ?? return out
+    let depth: i64 = 0
+    let from: u64 = 0
+    for i in 0..close + 1 {
+        let b = rest.byte(i)
+        if i == close || (b == ',' && depth == 0) {
+            let part = rest[from..i].trim()
+            if !part.is_empty() { out.push(part.clone()) }
+            from = i + 1
+        }
+        if b == '(' { depth += 1 }
+        if b == ')' { depth -= 1 }
+    }
+    out
+}
+
+/// The ways to call a function, and where the cursor is among its arguments.
+pub struct SignatureHelp {
+    /// Each signature and its parameters.
+    pub signatures: Vec<(str, Vec<str>)>
+    pub active: u64
+    pub argument: u64
+}
+
+/// A call whose arguments a place is among.
+priv struct Site {
+    /// The parts of the name it is written with, as in `math.abs`.
+    names: Vec<str>
+    /// Whether a dot comes before them, as in `"a".startsWith(`.
+    on_receiver: bool = false
+    argument: u64
+    /// The byte offset of the parenthesis.
+    open: u64
+}
+
+/// Finds the innermost call around a byte offset by its tokens, so that it may
+/// be incomplete.
+priv fn enclosing_call(t: Tokens, offset: u64) -> Option<Site> {
+    let open: Vec<(u64, u64)> = []
+    for i in 0..t.list.len() {
+        let x = t.list[i]
+        if x.start >= offset { break }
+        if is_opening(x.kind) { open.push((i, 0)) }
+        if is_closing(x.kind) { let _ = open.try_pop() }
+        if x.kind == cel.lex.COMMA && !open.is_empty() { open[open.len() - 1].1 += 1 }
+    }
+    while open.try_pop() is .Some((bracket, argument)) {
+        let i = t.before(.Some(bracket)) ?? continue
+        if t.list[bracket].kind != cel.lex.LPAREN || !t.is_name(.Some(i)) { continue }
+        let site = Site { names: [t.text_of(i)], argument, open: t.list[bracket].start }
+        loop {
+            let dot = t.before(.Some(i))
+            if t.kind(dot) != cel.lex.DOT { break }
+            let last = t.before(dot)
+            if !t.is_name(last) {
+                site.on_receiver = true
+                break
+            }
+            i = last ?? break
+            site.names.insert(0, t.text_of(i)) catch { _ => {} }
+        }
+        return .Some(site)
+    }
+    .None
+}
+
+pub fn signature_help(d: Document, env: cel.env.Env, at: Position) -> Option<SignatureHelp> {
+    let site = enclosing_call(d.tokens, offset_of(d.text, at))?
+    let full = ""
+    for part in site.names { full.push(if full.is_empty() { part.clone() } else { ".$part" }) }
+    let last = site.names[site.names.len() - 1].clone()
+    // A dotted name is that of a function in a namespace, or else of one called
+    // on what comes before it.
+    let is_full = !site.on_receiver && env.functions.contains(full)
+    let name = if is_full { full } else { last }
+    let member = !is_full && (site.on_receiver || site.names.len() > 1)
+    let f = env.functions.lookup(name)?
+    let resolved: Vec<str> = []
+    if d.checked is .Some(c) {
+        each_expr(c.ast, c.ast.root) { e =>
+            let id = c.ast.exprs[e].id
+            if c.ast.exprs[e].kind is .Call { .. } && d.tokens.recorded(c.ast, id) is .Some((start, _)) && start == site.open {
+                resolved = d.overloads(id)
+            }
+        }
+    }
+    let out = SignatureHelp { signatures: [], active: 0, argument: site.argument }
+    let found = false
+    for o in f.overloads {
+        let text = signature(name, o)
+        if !(if member { text.contains(".$name(") } else { text.starts_with("$name(") }) { continue }
+        if !found && resolved.contains(o.id) {
+            found = true
+            out.active = out.signatures.len()
+        }
+        out.signatures.push((text, parameters(text, name)))
+    }
+    if out.signatures.is_empty() { out.signatures.push(("function()", [])) }
+    .Some(out)
+}

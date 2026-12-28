@@ -1,0 +1,802 @@
+# What evaluating the constant parts of an expression, and checking its literals, finds.
+file /w/0.cel "!0u"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/0.cel
+  /w/0.cel:1:1: warning: found no matching overload for '!' applied to '(uint)'
+? 1
+file /w/1.cel "![]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/1.cel
+  /w/1.cel:1:1: warning: found no matching overload for '!' applied to '(list(dyn))'
+? 1
+file /w/2.cel "0.?b"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/2.cel
+  /w/2.cel:1:2: warning: type 'int' does not support field selection
+? 1
+file /w/3.cel "1.?a"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/3.cel
+  /w/3.cel:1:2: warning: type 'int' does not support field selection
+? 1
+file /w/4.cel "[][0]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/4.cel
+  /w/4.cel:1:1: error: always fails: index out of bounds: 0
+? 1
+file /w/5.cel "[][1]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/5.cel
+  /w/5.cel:1:1: error: always fails: index out of bounds: 1
+? 1
+file /w/6.cel "{}[0]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/6.cel
+  /w/6.cel:1:1: error: always fails: no such key: 0
+? 1
+file /w/7.cel "{}[1]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/7.cel
+  /w/7.cel:1:1: error: always fails: no such key: 1
+? 1
+file /w/8.cel "[][-1]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/8.cel
+  /w/8.cel:1:1: error: always fails: index out of bounds: -1
+? 1
+file /w/9.cel "[][-2]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/9.cel
+  /w/9.cel:1:1: error: always fails: index out of bounds: -2
+? 1
+file /w/10.cel "ip(\"\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/10.cel
+  /w/10.cel:1:4: warning: invalid ip argument: IP Address "" parse error during conversion from string: ParseAddr(""): unable to parse IP
+? 1
+file /w/11.cel "{}[\"\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/11.cel
+  /w/11.cel:1:1: error: always fails: no such key: 
+? 1
+file /w/12.cel "{}[-1]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/12.cel
+  /w/12.cel:1:1: error: always fails: no such key: -1
+? 1
+file /w/13.cel "{}[-2]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/13.cel
+  /w/13.cel:1:1: error: always fails: no such key: -2
+? 1
+file /w/14.cel "{}[.5]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/14.cel
+  /w/14.cel:1:1: error: always fails: no such key: 0.5
+? 1
+file /w/15.cel "!dyn(0)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/15.cel
+  /w/15.cel:1:1: error: always fails: no such overload
+? 1
+file /w/16.cel "!dyn(1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/16.cel
+  /w/16.cel:1:1: error: always fails: no such overload
+? 1
+file /w/17.cel "(0 % 0)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/17.cel
+  /w/17.cel:1:2: error: always fails: modulus by zero
+? 1
+file /w/18.cel "(0 / 0)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/18.cel
+  /w/18.cel:1:2: error: always fails: division by zero
+? 1
+file /w/19.cel "(1 % 0)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/19.cel
+  /w/19.cel:1:2: error: always fails: modulus by zero
+? 1
+file /w/20.cel "(1 / 0)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/20.cel
+  /w/20.cel:1:2: error: always fails: division by zero
+? 1
+file /w/21.cel "int(\"\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/21.cel
+  /w/21.cel:1:1: error: always fails: type conversion error from 'string' to 'int'
+? 1
+file /w/22.cel "ip(\"1\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/22.cel
+  /w/22.cel:1:4: warning: invalid ip argument: IP Address "1" parse error during conversion from string: ParseAddr("1"): unable to parse IP
+? 1
+file /w/23.cel "{}[\"(\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/23.cel
+  /w/23.cel:1:1: error: always fails: no such key: (
+? 1
+file /w/24.cel "{}[\",\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/24.cel
+  /w/24.cel:1:1: error: always fails: no such key: ,
+? 1
+file /w/25.cel "{}[\"a\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/25.cel
+  /w/25.cel:1:1: error: always fails: no such key: a
+? 1
+file /w/26.cel "{}[\"l\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/26.cel
+  /w/26.cel:1:1: error: always fails: no such key: l
+? 1
+file /w/27.cel "{}[\"o\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/27.cel
+  /w/27.cel:1:1: error: always fails: no such key: o
+? 1
+file /w/28.cel "{}[\"é\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/28.cel
+  /w/28.cel:1:1: error: always fails: no such key: é
+? 1
+file /w/29.cel "{}[\"😀\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/29.cel
+  /w/29.cel:1:1: error: always fails: no such key: 😀
+? 1
+file /w/30.cel "{}['b']"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/30.cel
+  /w/30.cel:1:1: error: always fails: no such key: b
+? 1
+file /w/31.cel "{}[0.1]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/31.cel
+  /w/31.cel:1:1: error: always fails: no such key: 0.1
+? 1
+file /w/32.cel "bool(\"\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/32.cel
+  /w/32.cel:1:1: error: always fails: type conversion error from 'string' to 'bool'
+? 1
+file /w/33.cel "cidr(\"\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/33.cel
+  /w/33.cel:1:6: warning: invalid cidr argument: CIDR "" parse error during conversion from string: netip.ParsePrefix(""): no '/'
+? 1
+file /w/34.cel "uint(-1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/34.cel
+  /w/34.cel:1:1: error: always fails: unsigned integer overflow
+? 1
+file /w/35.cel "uint(-2)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/35.cel
+  /w/35.cel:1:1: error: always fails: unsigned integer overflow
+? 1
+file /w/36.cel "{}[\"lo\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/36.cel
+  /w/36.cel:1:1: error: always fails: no such key: lo
+? 1
+file /w/37.cel "{}[1e-7]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/37.cel
+  /w/37.cel:1:1: error: always fails: no such key: 1e-07
+? 1
+file /w/38.cel "{}[1e10]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/38.cel
+  /w/38.cel:1:1: error: always fails: no such key: 1e+10
+? 1
+file /w/39.cel "{}[true]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/39.cel
+  /w/39.cel:1:1: error: always fails: no such key: true
+? 1
+file /w/40.cel "cidr(\"(\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/40.cel
+  /w/40.cel:1:6: warning: invalid cidr argument: CIDR "(" parse error during conversion from string: netip.ParsePrefix("("): no '/'
+? 1
+file /w/41.cel "int(null)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/41.cel
+  /w/41.cel:1:1: error: always fails: no such overload: int(null_type)
+? 1
+file /w/42.cel "{}[!true]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/42.cel
+  /w/42.cel:1:1: error: always fails: no such key: false
+? 1
+file /w/43.cel "{}[\"::1\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/43.cel
+  /w/43.cel:1:1: error: always fails: no such key: ::1
+? 1
+file /w/44.cel "{}[-(.5)]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/44.cel
+  /w/44.cel:1:1: error: always fails: no such key: -0.5
+? 1
+file /w/45.cel "{}[-2.25]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/45.cel
+  /w/45.cel:1:1: error: always fails: no such key: -2.25
+? 1
+file /w/46.cel "{}[1e308]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/46.cel
+  /w/46.cel:1:1: error: always fails: no such key: 1e+308
+? 1
+file /w/47.cel "{}[false]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/47.cel
+  /w/47.cel:1:1: error: always fails: no such key: false
+? 1
+file /w/48.cel "-(dyn(0u))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/48.cel
+  /w/48.cel:1:1: error: always fails: no such overload: -_
+? 1
+file /w/49.cel "-(dyn(1u))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/49.cel
+  /w/49.cel:1:1: error: always fails: no such overload: -_
+? 1
+file /w/50.cel "-({}['b'])"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/50.cel
+  /w/50.cel:1:3: error: always fails: no such key: b
+? 1
+file /w/51.cel "[{}[1e-7]]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/51.cel
+  /w/51.cel:1:2: error: always fails: no such key: 1e-07
+? 1
+file /w/52.cel "int(1e308)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/52.cel
+  /w/52.cel:1:1: error: always fails: integer overflow
+? 1
+file /w/53.cel "ip(\"3.14\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/53.cel
+  /w/53.cel:1:4: warning: invalid ip argument: IP Address "3.14" parse error during conversion from string: ParseAddr("3.14"): IPv4 address too short
+? 1
+file /w/54.cel "ip(dyn(1))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/54.cel
+  /w/54.cel:1:1: error: always fails: no such overload: ip(int)
+? 1
+file /w/55.cel "ip(dyn(2))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/55.cel
+  /w/55.cel:1:1: error: always fails: no such overload: ip(int)
+? 1
+file /w/56.cel "{}[!false]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/56.cel
+  /w/56.cel:1:1: error: always fails: no such key: true
+? 1
+file /w/57.cel "{}[\"(\"][1]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/57.cel
+  /w/57.cel:1:1: error: always fails: no such key: (
+? 1
+file /w/58.cel "{}[\"\\n\\t\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/58.cel
+  /w/58.cel:1:1: error: always fails: no such key: 
+  	
+? 1
+file /w/59.cel "{}[\"^a+$\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/59.cel
+  /w/59.cel:1:1: error: always fails: no such key: ^a+$
+? 1
+file /w/60.cel "{}[\"aGk=\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/60.cel
+  /w/60.cel:1:1: error: always fails: no such key: aGk=
+? 1
+file /w/61.cel "{}[r\"\\d+\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/61.cel
+  /w/61.cel:1:1: error: always fails: no such key: \d+
+? 1
+file /w/62.cel "[][dyn(.5)]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/62.cel
+  /w/62.cel:1:1: error: always fails: unsupported index value 0.5 in list
+? 1
+file /w/63.cel "cidr(\"x/8\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/63.cel
+  /w/63.cel:1:6: warning: invalid cidr argument: CIDR "x/8" parse error during conversion from string: netip.ParsePrefix("x/8"): ParseAddr("x"): unable to parse IP
+? 1
+file /w/64.cel "ip(\"1.2.3\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/64.cel
+  /w/64.cel:1:4: warning: invalid ip argument: IP Address "1.2.3" parse error during conversion from string: ParseAddr("1.2.3"): IPv4 address too short
+? 1
+file /w/65.cel "ip(dyn(.5))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/65.cel
+  /w/65.cel:1:1: error: always fails: no such overload: ip(double)
+? 1
+file /w/66.cel "ip(dyn([]))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/66.cel
+  /w/66.cel:1:1: error: always fails: no such overload: ip(list)
+? 1
+file /w/67.cel "{}[\"1h30m\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/67.cel
+  /w/67.cel:1:1: error: always fails: no such key: 1h30m
+? 1
+file /w/68.cel "{}[\"a,b,c\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/68.cel
+  /w/68.cel:1:1: error: always fails: no such key: a,b,c
+? 1
+file /w/69.cel "{}[dyn([])]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/69.cel
+  /w/69.cel:1:1: error: always fails: invalid qualifier type: *types.sliceList[cel.dev/cel-go/common/types/ref.Val]
+? 1
+file /w/70.cel "\"\".charAt(1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/70.cel
+  /w/70.cel:1:1: error: always fails: index out of range: 1
+? 1
+file /w/71.cel "\"\".charAt(2)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/71.cel
+  /w/71.cel:1:1: error: always fails: index out of range: 2
+? 1
+file /w/72.cel "([] && true)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/72.cel
+  /w/72.cel:1:2: warning: expected type 'bool' but found 'list(_var0)'
+? 1
+file /w/73.cel "([] || true)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/73.cel
+  /w/73.cel:1:2: warning: expected type 'bool' but found 'list(_var0)'
+? 1
+file /w/74.cel "[][dyn(\"a\")]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/74.cel
+  /w/74.cel:1:1: error: always fails: unsupported index type 'string' in list
+? 1
+file /w/75.cel "[][dyn(2.5)]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/75.cel
+  /w/75.cel:1:1: error: always fails: unsupported index value 2.5 in list
+? 1
+file /w/76.cel "[][dyn(b\"\")]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/76.cel
+  /w/76.cel:1:1: error: always fails: invalid qualifier type: types.Bytes
+? 1
+file /w/77.cel "bool(dyn(0))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/77.cel
+  /w/77.cel:1:1: error: always fails: no such overload: bool(int)
+? 1
+file /w/78.cel "bool(dyn(1))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/78.cel
+  /w/78.cel:1:1: error: always fails: no such overload: bool(int)
+? 1
+file /w/79.cel "cidr(dyn(0))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/79.cel
+  /w/79.cel:1:1: error: always fails: no such overload: cidr(int)
+? 1
+file /w/80.cel "cidr(dyn(1))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/80.cel
+  /w/80.cel:1:1: error: always fails: no such overload: cidr(int)
+? 1
+file /w/81.cel "duration(\"\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/81.cel
+  /w/81.cel:1:10: warning: invalid duration argument
+? 1
+file /w/82.cel "dyn(\"\").ip()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/82.cel
+  /w/82.cel:1:1: error: always fails: no such overload: ip(string)
+? 1
+file /w/83.cel "dyn(.5).ip()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/83.cel
+  /w/83.cel:1:1: error: always fails: no such overload: ip(double)
+? 1
+file /w/84.cel "dyn(0u).ip()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/84.cel
+  /w/84.cel:1:1: error: always fails: no such overload: ip(uint)
+? 1
+file /w/85.cel "dyn(1u).ip()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/85.cel
+  /w/85.cel:1:1: error: always fails: no such overload: ip(uint)
+? 1
+file /w/86.cel "dyn([]).ip()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/86.cel
+  /w/86.cel:1:1: error: always fails: no such overload: ip(list)
+? 1
+file /w/87.cel "dyn({}).ip()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/87.cel
+  /w/87.cel:1:1: error: always fails: no such overload: ip(map)
+? 1
+file /w/88.cel "int(dyn([]))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/88.cel
+  /w/88.cel:1:1: error: always fails: no such overload: int(list)
+? 1
+file /w/89.cel "int({}[\"a\"])"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/89.cel
+  /w/89.cel:1:5: error: always fails: no such key: a
+? 1
+file /w/90.cel "isIP(dyn(0))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/90.cel
+  /w/90.cel:1:1: error: always fails: no such overload: isIP(int)
+? 1
+file /w/91.cel "isIP(dyn(1))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/91.cel
+  /w/91.cel:1:1: error: always fails: no such overload: isIP(int)
+? 1
+file /w/92.cel "null.value()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/92.cel
+  /w/92.cel:1:1: error: always fails: no such overload: value(null_type)
+? 1
+file /w/93.cel "size(dyn(0))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/93.cel
+  /w/93.cel:1:1: error: always fails: no such overload: size
+? 1
+file /w/94.cel "size(dyn(1))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/94.cel
+  /w/94.cel:1:1: error: always fails: no such overload: size
+? 1
+file /w/95.cel "string(null)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/95.cel
+  /w/95.cel:1:1: error: always fails: no such overload: string(null_type)
+? 1
+file /w/96.cel "{}[\"[a-z]+\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/96.cel
+  /w/96.cel:1:1: error: always fails: no such key: [a-z]+
+? 1
+file /w/97.cel "{}[\"héllo😀\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/97.cel
+  /w/97.cel:1:1: error: always fails: no such key: héllo😀
+? 1
+file /w/98.cel "{}[dyn(\"l\")]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/98.cel
+  /w/98.cel:1:1: error: always fails: no such key: l
+? 1
+file /w/99.cel "!null.value()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/99.cel
+  /w/99.cel:1:2: error: always fails: no such overload: value(null_type)
+? 1
+file /w/100.cel "\"\".charAt(-1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/100.cel
+  /w/100.cel:1:1: error: always fails: index out of range: -1
+? 1
+file /w/101.cel "\"\".charAt(-2)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/101.cel
+  /w/101.cel:1:1: error: always fails: index out of range: -2
+? 1
+file /w/102.cel "(dyn([]) % 4)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/102.cel
+  /w/102.cel:1:2: error: always fails: no such overload: _%_
+? 1
+file /w/103.cel "(dyn([]) * 3)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/103.cel
+  /w/103.cel:1:2: error: always fails: no such overload: _*_
+? 1
+file /w/104.cel "(dyn([]) - 4)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/104.cel
+  /w/104.cel:1:2: error: always fails: no such overload: _-_
+? 1
+file /w/105.cel "(dyn([]) / 1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/105.cel
+  /w/105.cel:1:2: error: always fails: no such overload: _/_
+? 1
+file /w/106.cel "(dyn([]) / 2)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/106.cel
+  /w/106.cel:1:2: error: always fails: no such overload: _/_
+? 1
+file /w/107.cel "(dyn([]) < 0)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/107.cel
+  /w/107.cel:1:2: error: always fails: no such overload: _<_
+? 1
+file /w/108.cel "(dyn([]) < 1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/108.cel
+  /w/108.cel:1:2: error: always fails: no such overload: _<_
+? 1
+file /w/109.cel "(dyn([]) > 0)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/109.cel
+  /w/109.cel:1:2: error: always fails: no such overload: _>_
+? 1
+file /w/110.cel "(dyn([]) > 1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/110.cel
+  /w/110.cel:1:2: error: always fails: no such overload: _>_
+? 1
+file /w/111.cel "[[]][dyn(\"\")]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/111.cel
+  /w/111.cel:1:1: error: always fails: unsupported index type 'string' in list
+? 1
+file /w/112.cel "[][dyn(1e10)]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/112.cel
+  /w/112.cel:1:1: error: always fails: index out of bounds: 1e+10
+? 1
+file /w/113.cel "[][dyn(null)]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/113.cel
+  /w/113.cel:1:1: error: always fails: invalid qualifier type: types.Null
+? 1
+file /w/114.cel "bool(dyn(.5))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/114.cel
+  /w/114.cel:1:1: error: always fails: no such overload: bool(double)
+? 1
+file /w/115.cel "bool(dyn([]))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/115.cel
+  /w/115.cel:1:1: error: always fails: no such overload: bool(list)
+? 1
+file /w/116.cel "bool(dyn({}))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/116.cel
+  /w/116.cel:1:1: error: always fails: no such overload: bool(map)
+? 1
+file /w/117.cel "bytes(dyn(0))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/117.cel
+  /w/117.cel:1:1: error: always fails: no such overload: bytes(int)
+? 1
+file /w/118.cel "bytes(dyn(1))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/118.cel
+  /w/118.cel:1:1: error: always fails: no such overload: bytes(int)
+? 1
+file /w/119.cel "cidr(dyn(0u))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/119.cel
+  /w/119.cel:1:1: error: always fails: no such overload: cidr(uint)
+? 1
+file /w/120.cel "cidr(dyn([]))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/120.cel
+  /w/120.cel:1:1: error: always fails: no such overload: cidr(list)
+? 1
+file /w/121.cel "duration(\"(\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/121.cel
+  /w/121.cel:1:10: warning: invalid duration argument
+? 1
+file /w/122.cel "dyn(0).join()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/122.cel
+  /w/122.cel:1:1: error: always fails: no such overload: join(int)
+? 1
+file /w/123.cel "dyn(0).trim()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/123.cel
+  /w/123.cel:1:1: error: always fails: no such overload: trim(int)
+? 1
+file /w/124.cel "dyn(1).join()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/124.cel
+  /w/124.cel:1:1: error: always fails: no such overload: join(int)
+? 1
+file /w/125.cel "dyn(1).trim()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/125.cel
+  /w/125.cel:1:1: error: always fails: no such overload: trim(int)
+? 1
+file /w/126.cel "dyn(2).last()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/126.cel
+  /w/126.cel:1:1: error: always fails: no such overload: last(int)
+? 1
+file /w/127.cel "dyn(4).last()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/127.cel
+  /w/127.cel:1:1: error: always fails: no such overload: last(int)
+? 1
+file /w/128.cel "dyn(b\"\").ip()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/128.cel
+  /w/128.cel:1:1: error: always fails: no such overload: ip(bytes)
+? 1
+file /w/129.cel "int(dyn(b\"\"))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/129.cel
+  /w/129.cel:1:1: error: always fails: no such overload: int(bytes)
+? 1
+file /w/130.cel "ip([].join())"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/130.cel
+  /w/130.cel:1:1: error: always fails: IP Address "" parse error during conversion from string: ParseAddr(""): unable to parse IP
+? 1
+file /w/131.cel "ip(dyn(b'é'))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/131.cel
+  /w/131.cel:1:1: error: always fails: no such overload: ip(bytes)
+? 1
+file /w/132.cel "ip(dyn(list))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/132.cel
+  /w/132.cel:1:1: error: always fails: no such overload: ip(type)
+? 1
+file /w/133.cel "ip(dyn(null))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/133.cel
+  /w/133.cel:1:1: error: always fails: no such overload: ip(null_type)
+? 1
+file /w/134.cel "ip(string(7))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/134.cel
+  /w/134.cel:1:1: error: always fails: IP Address "7" parse error during conversion from string: ParseAddr("7"): unable to parse IP
+? 1
+file /w/135.cel "isIP(dyn([]))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/135.cel
+  /w/135.cel:1:1: error: always fails: no such overload: isIP(list)
+? 1
+file /w/136.cel "null.family()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/136.cel
+  /w/136.cel:1:1: error: always fails: no such overload: family(null_type)
+? 1
+file /w/137.cel "null.isMask()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/137.cel
+  /w/137.cel:1:1: error: always fails: no such overload: isMask(null_type)
+? 1
+file /w/138.cel "timestamp(\"\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/138.cel
+  /w/138.cel:1:11: warning: invalid timestamp argument
+? 1
+file /w/139.cel "uint(dyn([]))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/139.cel
+  /w/139.cel:1:1: error: always fails: no such overload: uint(list)
+? 1
+file /w/140.cel "{}[\"ABC xyz\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/140.cel
+  /w/140.cel:1:1: error: always fails: no such key: ABC xyz
+? 1
+file /w/141.cel "{}[\"aGk=\"][3]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/141.cel
+  /w/141.cel:1:1: error: always fails: no such key: aGk=
+? 1
+file /w/142.cel "(dyn(0.1) % 1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/142.cel
+  /w/142.cel:1:2: error: always fails: no such overload: _%_
+? 1
+file /w/143.cel "(dyn([]) * -1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/143.cel
+  /w/143.cel:1:2: error: always fails: no such overload: _*_
+? 1
+file /w/144.cel "(dyn([]) - -2)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/144.cel
+  /w/144.cel:1:2: error: always fails: no such overload: _-_
+? 1
+file /w/145.cel "(dyn([]) <= 1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/145.cel
+  /w/145.cel:1:2: error: always fails: no such overload: _<=_
+? 1
+file /w/146.cel "(dyn([]) <= 3)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/146.cel
+  /w/146.cel:1:2: error: always fails: no such overload: _<=_
+? 1
+file /w/147.cel "(dyn([]) >= 1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/147.cel
+  /w/147.cel:1:2: error: always fails: no such overload: _>=_
+? 1
+file /w/148.cel "(dyn([]) >= 2)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/148.cel
+  /w/148.cel:1:2: error: always fails: no such overload: _>=_
+? 1
+file /w/149.cel "-({}[\"1h30m\"])"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/149.cel
+  /w/149.cel:1:3: error: always fails: no such key: 1h30m
+? 1
+file /w/150.cel "[\"\"][dyn(b\"\")]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/150.cel
+  /w/150.cel:1:1: error: always fails: invalid qualifier type: types.Bytes
+? 1
+file /w/151.cel "[].flatten(-1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/151.cel
+  /w/151.cel:1:1: error: always fails: level must be non-negative
+? 1
+file /w/152.cel "[].flatten(-2)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/152.cel
+  /w/152.cel:1:1: error: always fails: level must be non-negative
+? 1
+file /w/153.cel "[].slice(0, 1)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/153.cel
+  /w/153.cel:1:1: error: always fails: cannot slice(0, 1), list is length 0
+? 1
+file /w/154.cel "[].slice(0, 2)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/154.cel
+  /w/154.cel:1:1: error: always fails: cannot slice(0, 2), list is length 0
+? 1
+file /w/155.cel "[].slice(1, 0)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/155.cel
+  /w/155.cel:1:1: error: always fails: cannot slice(1, 0), start index must be less than or equal to end index
+? 1
+file /w/156.cel "[].slice(2, 0)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/156.cel
+  /w/156.cel:1:1: error: always fails: cannot slice(2, 0), start index must be less than or equal to end index
+? 1
+file /w/157.cel "[string(null)]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/157.cel
+  /w/157.cel:1:2: error: always fails: no such overload: string(null_type)
+? 1
+file /w/158.cel "bool(dyn(0.1))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/158.cel
+  /w/158.cel:1:1: error: always fails: no such overload: bool(double)
+? 1
+file /w/159.cel "bool(dyn(b\"\"))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/159.cel
+  /w/159.cel:1:1: error: always fails: no such overload: bool(bytes)
+? 1
+file /w/160.cel "bytes(dyn(.5))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/160.cel
+  /w/160.cel:1:1: error: always fails: no such overload: bytes(double)
+? 1
+file /w/161.cel "bytes(dyn(1u))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/161.cel
+  /w/161.cel:1:1: error: always fails: no such overload: bytes(uint)
+? 1
+file /w/162.cel "bytes(dyn(2u))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/162.cel
+  /w/162.cel:1:1: error: always fails: no such overload: bytes(uint)
+? 1
+file /w/163.cel "bytes(dyn([]))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/163.cel
+  /w/163.cel:1:1: error: always fails: no such overload: bytes(list)
+? 1
+file /w/164.cel "cidr(dyn(0.0))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/164.cel
+  /w/164.cel:1:1: error: always fails: no such overload: cidr(double)
+? 1
+file /w/165.cel "cidr(dyn(0.1))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/165.cel
+  /w/165.cel:1:1: error: always fails: no such overload: cidr(double)
+? 1
+file /w/166.cel "cidr(dyn(b\"\"))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/166.cel
+  /w/166.cel:1:1: error: always fails: no such overload: cidr(bytes)
+? 1
+file /w/167.cel "dyn(\"\").join()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/167.cel
+  /w/167.cel:1:1: error: always fails: no such overload: join(string)
+? 1
+file /w/168.cel "dyn(\"::\").ip()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/168.cel
+  /w/168.cel:1:1: error: always fails: no such overload: ip(string)
+? 1
+file /w/169.cel "dyn(.5).join()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/169.cel
+  /w/169.cel:1:1: error: always fails: no such overload: join(double)
+? 1
+file /w/170.cel "dyn(0).value()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/170.cel
+  /w/170.cel:1:1: error: always fails: no such overload: value(int)
+? 1
+file /w/171.cel "dyn(1).first()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/171.cel
+  /w/171.cel:1:1: error: always fails: no such overload: first(int)
+? 1
+file /w/172.cel "dyn(1).value()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/172.cel
+  /w/172.cel:1:1: error: always fails: no such overload: value(int)
+? 1
+file /w/173.cel "dyn(2).first()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/173.cel
+  /w/173.cel:1:1: error: always fails: no such overload: first(int)
+? 1
+file /w/174.cel "dyn([]).trim()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/174.cel
+  /w/174.cel:1:1: error: always fails: no such overload: trim(list)
+? 1
+file /w/175.cel "dyn(null).ip()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/175.cel
+  /w/175.cel:1:1: error: always fails: no such overload: ip(null_type)
+? 1
+file /w/176.cel "dyn(true).ip()"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/176.cel
+  /w/176.cel:1:1: error: always fails: no such overload: ip(bool)
+? 1
+file /w/177.cel "int(dyn([42]))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/177.cel
+  /w/177.cel:1:1: error: always fails: no such overload: int(list)
+? 1
+file /w/178.cel "int(dyn(b'é'))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/178.cel
+  /w/178.cel:1:1: error: always fails: no such overload: int(bytes)
+? 1
+file /w/179.cel "int(dyn(null))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/179.cel
+  /w/179.cel:1:1: error: always fails: no such overload: int(null_type)
+? 1
+file /w/180.cel "int(dyn(true))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/180.cel
+  /w/180.cel:1:1: error: always fails: no such overload: int(bool)
+? 1
+file /w/181.cel "int({}[\"::1\"])"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/181.cel
+  /w/181.cel:1:5: error: always fails: no such key: ::1
+? 1
+file /w/182.cel "ip(\"01.2.3.4\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/182.cel
+  /w/182.cel:1:4: warning: invalid ip argument: IP Address "01.2.3.4" parse error during conversion from string: ParseAddr("01.2.3.4"): IPv4 field has octet with leading zero
+? 1
+file /w/183.cel "ip(dyn(false))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/183.cel
+  /w/183.cel:1:1: error: always fails: no such overload: ip(bool)
+? 1
+file /w/184.cel "isCIDR(dyn(0))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/184.cel
+  /w/184.cel:1:1: error: always fails: no such overload: isCIDR(int)
+? 1
+file /w/185.cel "isCIDR(dyn(1))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/185.cel
+  /w/185.cel:1:1: error: always fails: no such overload: isCIDR(int)
+? 1
+file /w/186.cel "isIP(dyn(3.0))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/186.cel
+  /w/186.cel:1:1: error: always fails: no such overload: isIP(double)
+? 1
+file /w/187.cel "isIP(dyn(42u))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/187.cel
+  /w/187.cel:1:1: error: always fails: no such overload: isIP(uint)
+? 1
+file /w/188.cel "isIP(dyn(b\"\"))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/188.cel
+  /w/188.cel:1:1: error: always fails: no such overload: isIP(bytes)
+? 1
+file /w/189.cel "timestamp(\"(\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/189.cel
+  /w/189.cel:1:11: warning: invalid timestamp argument
+? 1
+file /w/190.cel "uint(dyn(b\"\"))"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/190.cel
+  /w/190.cel:1:1: error: always fails: no such overload: uint(bytes)
+? 1
+file /w/191.cel "{}[\"%d %s %f\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/191.cel
+  /w/191.cel:1:1: error: always fails: no such key: %d %s %f
+? 1
+file /w/192.cel "{}[\"10.0.0.1\"]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/192.cel
+  /w/192.cel:1:1: error: always fails: no such key: 10.0.0.1
+? 1
+file /w/193.cel "{}[\"^a+$\"][.5]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/193.cel
+  /w/193.cel:1:1: error: always fails: no such key: ^a+$
+? 1
+file /w/194.cel "{}[hmac.HS224]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/194.cel
+  /w/194.cel:1:1: error: always fails: no such key: SHA224
+? 1
+file /w/195.cel "{}[hmac.HS256]"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/195.cel
+  /w/195.cel:1:1: error: always fails: no such key: SHA256
+? 1
+file /w/196.cel "\"\".matches(\"(\")"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/196.cel
+  /w/196.cel:1:12: warning: invalid matches argument
+? 1
+file /w/197.cel "\"%\".format([1])"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/197.cel
+  /w/197.cel:1:11: warning: unexpected end of string
+? 1
+file /w/198.cel "\"a\".format([7])"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/198.cel
+  /w/198.cel:1:11: warning: too many arguments supplied to string.format (expected 0, got 1)
+? 1
+file /w/199.cel "(dyn(null) + 0)"
+$ check --ext strings --ext math --ext lists --ext optional --ext encoders --ext regex --ext sets --ext network --ext hmac --ext bindings /w/199.cel
+  /w/199.cel:1:2: error: always fails: no such overload: _+_
+? 1

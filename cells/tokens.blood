@@ -1,0 +1,130 @@
+namespace cells
+
+/// A token by its byte offsets.
+@derive(Copy)
+pub struct Token {
+    pub kind: i64
+    pub start: u64
+    pub end: u64
+}
+
+/// The tokens of a text, comments included, by which the one an expression was
+/// recorded at can be found: a name, an operator, or the bracket or dot of a
+/// call, a literal or a selection.
+pub struct Tokens {
+    pub text: str
+    pub list: Vec<Token> = []
+    /// The byte offset of each character, then the length of the text.
+    offsets: Vec<u64>
+    /// The token starting at each character that one starts at.
+    starting: Map<u64, u64>
+    /// The partner of each bracket that has one.
+    partners: Map<u64, u64>
+}
+
+/// Lexes a text, which need not parse.
+pub fn Tokens.new(text: str) -> Tokens {
+    let source = cel.lex.Source.new(text)
+    let lexed = cel.lex.lex(source)
+    let out = Tokens { text: text.clone(), offsets: source.offsets, starting: Map.new(), partners: Map.new() }
+    let open: Vec<u64> = []
+    for t in lexed.tokens {
+        if t.kind == cel.lex.WHITESPACE || t.kind == cel.lex.EOF { continue }
+        let i = out.list.len()
+        if is_opening(t.kind) { open.push(i) }
+        if is_closing(t.kind) && open.try_pop() is .Some(o) {
+            out.partners.insert(o, i)
+            out.partners.insert(i, o)
+        }
+        out.starting.insert(t.start, i)
+        out.list.push(Token { kind: t.kind, start: out.offsets[t.start], end: out.offsets[t.end] })
+    }
+    out
+}
+
+pub fn is_opening(kind: i64) -> bool { kind == cel.lex.LPAREN || kind == cel.lex.LBRACKET || kind == cel.lex.LBRACE }
+
+pub fn is_closing(kind: i64) -> bool { kind == cel.lex.RPAREN || kind == cel.lex.RBRACKET || kind == cel.lex.RBRACE }
+
+pub fn is_name_kind(kind: i64) -> bool { kind == cel.lex.IDENTIFIER || kind == cel.lex.ESC_IDENTIFIER }
+
+/// The byte offset of a character, or the length of the text past its end.
+pub fn Tokens.offset(t: Tokens, character: i64) -> u64 {
+    let i = std.num.max(character, 0).to_u64()
+    if i < t.offsets.len() { t.offsets[i] } else { t.text.len() }
+}
+
+/// The byte offsets of a range the parser recorded, which starts at a character
+/// but has the length of its text in bytes.
+pub fn Tokens.bytes(t: Tokens, r: cel.ast.Range) -> (u64, u64) {
+    let start = t.offset(r.start)
+    let length = std.num.max(r.stop - r.start, 0).to_u64()
+    let end = std.num.min(start + length, t.text.len())
+    while !t.text.is_char_boundary(end) { end += 1 }
+    (start, end)
+}
+
+/// Where an expression was recorded.
+pub fn Tokens.recorded(t: Tokens, a: cel.ast.Ast, id: i64) -> Option<(u64, u64)> {
+    .Some(t.bytes(a.ranges.lookup(id)?))
+}
+
+/// The byte offsets of the text of an expression, if it has any. What macros
+/// expand to may have none.
+pub fn Tokens.written(t: Tokens, a: cel.ast.Ast, id: i64) -> Option<(u64, u64)> {
+    let (start, end) = t.recorded(a, id)?
+    if end > start { .Some((start, end)) } else { .None }
+}
+
+/// The token an expression was recorded at.
+pub fn Tokens.anchor(t: Tokens, a: cel.ast.Ast, id: i64) -> Option<u64> {
+    let r = a.ranges.lookup(id)?
+    if r.start < 0 { return .None }
+    t.starting.lookup(r.start.to_u64())
+}
+
+/// The kind of a token, or 0 if there is none.
+pub fn Tokens.kind(t: Tokens, i: Option<u64>) -> i64 {
+    match i {
+        .Some(n) if n < t.list.len() => t.list[n].kind
+        _ => 0
+    }
+}
+
+/// The nearest token after one that is not a comment.
+pub fn Tokens.after(t: Tokens, i: Option<u64>) -> Option<u64> {
+    let n = i? + 1
+    while n < t.list.len() {
+        if t.list[n].kind != cel.lex.COMMENT { return .Some(n) }
+        n += 1
+    }
+    .None
+}
+
+/// The nearest token before one that is not a comment.
+pub fn Tokens.before(t: Tokens, i: Option<u64>) -> Option<u64> {
+    let n = i?
+    while n > 0 {
+        n -= 1
+        if t.list[n].kind != cel.lex.COMMENT { return .Some(n) }
+    }
+    .None
+}
+
+pub fn Tokens.is_name(t: Tokens, i: Option<u64>) -> bool { is_name_kind(t.kind(i)) }
+
+pub fn Tokens.text_of(t: Tokens, i: u64) -> str { t.text[t.list[i].start..t.list[i].end].clone() }
+
+/// The bracket that belongs with the one at `i`.
+pub fn Tokens.partner(t: Tokens, i: Option<u64>) -> Option<u64> { t.partners.lookup(i?) }
+
+/// The token a byte offset is within.
+pub fn Tokens.containing(t: Tokens, offset: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = t.list.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if t.list[mid].end > offset { hi = mid } else { lo = mid + 1 }
+    }
+    if lo < t.list.len() && t.list[lo].start <= offset { .Some(lo) } else { .None }
+}

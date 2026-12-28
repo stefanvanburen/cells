@@ -1,0 +1,165 @@
+namespace cells
+
+/// The libraries that can be enabled, in order.
+pub const EXTENSIONS: [str; 13] = [
+    "bindings", "comprehensions", "encoders", "hmac", "jwt", "lists", "math", "network", "optional", "protos", "regex"
+    "sets", "strings"
+]
+
+/// Other names of extensions: what cel-go's configurations call them, if that is
+/// not what `cells` does, and the names of their libraries.
+priv const ALIASES: [(str, str); 14] = [
+    ("two-var-comprehensions", "comprehensions")
+    ("cel.lib.ext.cel.bindings", "bindings")
+    ("cel.lib.ext.comprev2", "comprehensions")
+    ("cel.lib.ext.encoders", "encoders")
+    ("cel.lib.ext.lists", "lists")
+    ("cel.lib.ext.math", "math")
+    ("cel.lib.ext.network", "network")
+    ("cel.lib.ext.protos", "protos")
+    ("cel.lib.ext.regex", "regex")
+    ("cel.lib.ext.security.hmac", "hmac")
+    ("cel.lib.ext.security.jwt", "jwt")
+    ("cel.lib.ext.sets", "sets")
+    ("cel.lib.ext.strings", "strings")
+    ("cel.lib.optional", "optional")
+]
+
+/// The name `cells` uses for an extension, or the name itself if it is not one
+/// of cel-go's.
+pub fn extension_name(name: str) -> str {
+    for (alias, own) in ALIASES {
+        if alias == name { return own.clone() }
+    }
+    name.clone()
+}
+
+pub fn is_extension(name: str) -> bool { EXTENSIONS.any({ have => have == name }) }
+
+fn unknown_extension(name: str) -> Unusable {
+    let available = ""
+    for i in 0..EXTENSIONS.len() {
+        if i > 0 { available.push(", ") }
+        available.push(EXTENSIONS[i])
+    }
+    Unusable { message: "unknown CEL extension ${cel.quote.quote(name)} (available: $available)" }
+}
+
+/// Installs the newest version of an extension, along with what it needs.
+fn install_newest(mut env: cel.env.Env, name: str) fails { cel.decls.Conflict } {
+    // The parsers of `encoders` return optionals, which are of little use without
+    // the methods to unwrap them, and `regex` does not work without them.
+    if name == "encoders" || name == "regex" { env.install("optional", cel.library.NEWEST)? }
+    env.install(name, cel.library.NEWEST)?
+}
+
+/// Installs the version of an extension a configuration asks for, by a name
+/// cel-go knows it by.
+fn install_version(mut env: cel.env.Env, name: str, version: u64) fails { Unusable, cel.decls.Conflict } {
+    let own = extension_name(name)
+    // cel-go has no versions of the first three, and does not know the last by
+    // the name `cells` has for it.
+    let is_unversioned = own == "hmac" || own == "jwt" || own == "network" || name == "cel.lib.optional" || name == "comprehensions"
+    if is_unversioned || !is_extension(own) { fail unknown_extension(name) }
+    if own == "regex" && !env.libraries.contains("optional") {
+        fail Unusable { message: "regex library requires the optional library" }
+    }
+    env.install(own, version)?
+}
+
+/// Which extensions declare a name that plain CEL does not. The names are those
+/// of functions, their namespaces and macros, and what [macro_key] gives for the
+/// latter, which tells apart those that share a name.
+pub struct Catalog {
+    by_name: Map<str, Vec<str>>
+    is_loaded: bool = false
+}
+
+/// What tells a macro from others of the same name: how many arguments it has,
+/// -1 for any number, and whether it is called on something.
+pub fn macro_key(name: str, args: i64, member: bool) -> str {
+    let count = if args < 0 { "*" } else { "$args" }
+    "$name:$count:$member"
+}
+
+priv fn declared_names(env: cel.env.Env) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for name in env.functions.keys() {
+        let dot = name.rfind(".") ?? 0
+        let last = if name.contains(".") { dot + 1 } else { 0 }
+        if name[last..name.len()].starts_with("@") { continue }
+        out.insert(name.clone())
+        for i in 0..name.len() {
+            if name.byte(i) == '.' { out.insert(name[0..i].clone()) }
+        }
+    }
+    for m in env.macros {
+        out.insert(m.name.clone())
+        out.insert(macro_key(m.name, m.args, m.member))
+    }
+    out
+}
+
+pub fn Catalog.new() -> Catalog { Catalog { by_name: Map.new() } }
+
+/// Installs every extension to see what it declares, the first time.
+pub fn Catalog.load(mut c: Catalog) {
+    if c.is_loaded { return }
+    c.is_loaded = true
+    let plain = declared_names(cel.env.Env.new() catch { _ => return })
+    let added: Map<str, Set<str>> = Map.new()
+    for x in EXTENSIONS {
+        let env = cel.env.Env.new() catch { _ => return }
+        install_newest(mut env, x) catch { _ => continue }
+        let names: Set<str> = Set.new()
+        for name in declared_names(env).items() {
+            if !plain.contains(name) { names.insert(name.clone()) }
+        }
+        for name in names.items() {
+            let list = c.by_name.lookup(name) ?? []
+            list.push(x.clone())
+            c.by_name.insert(name.clone(), list)
+        }
+        added.insert(x.clone(), names)
+    }
+    // An extension does not count for what it has from another it needs.
+    for (name, list) in c.by_name.clone().entries() {
+        let own: Vec<str> = []
+        for x in list {
+            if !list.any({ other => other != x && is_part(added, other, x) }) { own.push(x.clone()) }
+        }
+        c.by_name.insert(name.clone(), own)
+    }
+}
+
+/// Whether one extension adds some of what another does, and nothing else.
+priv fn is_part(added: Map<str, Set<str>>, a: str, b: str) -> bool {
+    if added.get_view(a) is .Some(x) && added.get_view(b) is .Some(y) {
+        if x.len() >= y.len() { return false }
+        for name in x.items() {
+            if !y.contains(name) { return false }
+        }
+        return true
+    }
+    false
+}
+
+/// The extensions that declare a name, in order.
+pub fn Catalog.declaring(c: Catalog, name: str) -> Vec<str> { c.by_name.lookup(name) ?? [] }
+
+/// The function an extension declares whose name is closest to a misspelled one,
+/// if any is close enough.
+pub fn Catalog.closest(c: Catalog, name: str) -> Option<str> {
+    let n = name.len()
+    let limit = if n <= 3 { 1u64 } else if n > 8 { n / 3 } else { 2u64 }
+    let best: Option<(u64, u64, str)> = .None
+    for candidate in c.by_name.keys() {
+        if candidate.contains(":") || candidate.contains(".") != name.contains(".") { continue }
+        let far = cel.catalog.distance(name, candidate) ?? continue
+        if far > limit { continue }
+        let rank = (far, candidate.len(), candidate.clone())
+        if best is .Some(b) && b <= rank { continue }
+        best = .Some(rank)
+    }
+    if best is .Some(b) { .Some(b.2.clone()) } else { .None }
+}

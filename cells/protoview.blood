@@ -1,0 +1,145 @@
+namespace cells
+
+/// Writes a file in a descriptor set as `.proto` source, and notes where the
+/// name of each declaration is.
+priv struct ProtoWriter {
+    f: cel.descriptor.File
+    comments: Map<str, str>
+    text: str = ""
+    lines: u64 = 0
+    ranges: Map<str, Range>
+}
+
+priv fn ProtoWriter.line(mut w: ProtoWriter, depth: u64, text: str) {
+    if !text.is_empty() { w.text.push("  ".repeat(depth)) }
+    w.text.push(text)
+    w.text.push("\n")
+    w.lines += 1
+}
+
+/// Writes the comments on a declaration and the line it starts with, given what
+/// is before its name and after it there. The path is that of its comments.
+priv fn ProtoWriter.declare(mut w: ProtoWriter, depth: u64, scope: str, name: str, path: str, before: str, after: str) {
+    let comment = w.comments.lookup(path) ?? ""
+    if !comment.is_empty() {
+        let whole = if comment.ends_with("\n") { comment[0..comment.len() - 1].clone() } else { comment }
+        for line in whole.split("\n") { w.line(depth, "//$line") }
+    }
+    let start = 2 * depth + before.len()
+    w.ranges.insert(cel.schema.qualify(scope, name), Range {
+        start: Position { line: w.lines, character: start }, end: Position { line: w.lines, character: start + name.len() }
+    })
+    w.line(depth, "$before$name$after")
+}
+
+priv fn ProtoWriter.enumeration(mut w: ProtoWriter, depth: u64, e: cel.descriptor.Enum, scope: str, path: str) {
+    w.declare(depth, scope, e.name, path, "enum ", " {")
+    // The names of values are next to that of the enum, not in it.
+    for i in 0..e.values.len() { w.declare(depth + 1, scope, e.values[i].name, "${path}2.$i.", "", " = ${e.values[i].number};") }
+    w.line(depth, "}")
+}
+
+/// The type of a field as it is written, with messages and enums in full.
+priv fn written_type(f: cel.descriptor.Field, m: cel.descriptor.Message, name: str) -> str {
+    match f.type {
+        1 => return "double"
+        2 => return "float"
+        3 => return "int64"
+        4 => return "uint64"
+        5 => return "int32"
+        6 => return "fixed64"
+        7 => return "fixed32"
+        8 => return "bool"
+        9 => return "string"
+        12 => return "bytes"
+        13 => return "uint32"
+        15 => return "sfixed32"
+        16 => return "sfixed64"
+        17 => return "sint32"
+        18 => return "sint64"
+        _ => {}
+    }
+    let type = if f.type_name.starts_with(".") { f.type_name[1..f.type_name.len()].clone() } else { f.type_name.clone() }
+    if f.label == cel.descriptor.REPEATED {
+        for entry in m.messages {
+            if !entry.map_entry || type != "$name.${entry.name}" { continue }
+            let of = ["", ""]
+            for part in entry.fields {
+                if part.number == 1 || part.number == 2 { of[(part.number - 1).to_u64()] = written_type(part, entry, type) }
+            }
+            return "map<${of[0]}, ${of[1]}>"
+        }
+    }
+    type
+}
+
+priv fn ProtoWriter.field(mut w: ProtoWriter, depth: u64, m: cel.descriptor.Message, name: str, i: u64, path: str) {
+    let f = m.fields[i].clone()
+    let type = written_type(f, m, name)
+    let label = if type.starts_with("map<") { "" } else if f.label == cel.descriptor.REPEATED { "repeated " } else if w.is_proto2() {
+        if f.label == cel.descriptor.REQUIRED { "required " } else { "optional " }
+    } else if w.f.syntax == "proto3" && f.proto3_optional { "optional " } else { "" }
+    w.declare(depth, name, f.name, "${path}2.$i.", "$label$type ", " = ${f.number};")
+}
+
+priv fn ProtoWriter.is_proto2(w: ProtoWriter) -> bool { w.f.syntax.is_empty() || w.f.syntax == "proto2" }
+
+priv fn ProtoWriter.message(mut w: ProtoWriter, depth: u64, m: cel.descriptor.Message, scope: str, path: str) {
+    let name = cel.schema.qualify(scope, m.name)
+    w.declare(depth, scope, m.name, path, "message ", " {")
+    let written: Set<i32> = Set.new()
+    for i in 0..m.fields.len() {
+        let f = m.fields[i]
+        let choice: Option<i32> = if f.proto3_optional { .None } else { f.oneof }
+        if choice is .Some(n) {
+            if written.contains(n) { continue }
+            written.insert(n)
+            w.declare(depth + 1, name, m.oneofs[n.to_u64()], "${path}8.$n.", "oneof ", " {")
+            for j in i..m.fields.len() {
+                if m.fields[j].oneof == .Some(n) { w.field(depth + 2, m, name, j, path) }
+            }
+            w.line(depth + 1, "}")
+        } else {
+            w.field(depth + 1, m, name, i, path)
+        }
+    }
+    for i in 0..m.enums.len() { w.enumeration(depth + 1, m.enums[i], name, "${path}4.$i.") }
+    for i in 0..m.messages.len() {
+        if !m.messages[i].map_entry { w.message(depth + 1, m.messages[i], name, "${path}3.$i.") }
+    }
+    w.line(depth, "}")
+}
+
+/// A file in a descriptor set as source, with the comments that were kept, and
+/// the place of the name of each message, field, enum and enum value in it by
+/// full name. There are no services, extensions or options, which expressions
+/// cannot refer to.
+pub fn proto_source(f: cel.descriptor.File) -> (str, Map<str, Range>) {
+    let w = ProtoWriter { f: f.clone(), comments: Map.new(), ranges: Map.new() }
+    for c in f.comments {
+        let key = path_key(c.path)
+        if !w.comments.contains(key) { w.comments.insert(key, c.leading.clone()) }
+    }
+    w.line(0, "// Rendered by cells from a descriptor set.")
+    if f.syntax == "editions" {
+        let edition = if f.edition == 998 { "PROTO2" } else if f.edition == 999 { "PROTO3" } else if f.edition >= 1000 && f.edition <= 1002 { "${f.edition + 1023}" } else { "${f.edition}" }
+        w.line(0, "edition = \"$edition\";")
+    } else {
+        w.line(0, if w.is_proto2() { "syntax = \"proto2\";" } else { "syntax = \"proto3\";" })
+    }
+    if !f.package.is_empty() {
+        w.line(0, "")
+        w.line(0, "package ${f.package};")
+    }
+    if !f.imports.is_empty() { w.line(0, "") }
+    for path in f.imports { w.line(0, "import ${cel.quote.quote(path)};") }
+    for i in 0..f.enums.len() {
+        w.line(0, "")
+        w.enumeration(0, f.enums[i], f.package, "5.$i.")
+    }
+    for i in 0..f.messages.len() {
+        w.line(0, "")
+        w.message(0, f.messages[i], f.package, "4.$i.")
+    }
+    (w.text.clone(), w.ranges.clone())
+}

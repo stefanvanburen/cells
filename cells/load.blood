@@ -1,0 +1,158 @@
+namespace cells
+
+/// The name of a configuration that applies to all below its directory.
+pub const CONFIG_NAME: str = "cel.yaml"
+
+/// An environment, and what else its files say.
+pub struct Environment {
+    pub env: cel.env.Env
+    /// Where it was configured, or nothing if it is plain CEL.
+    pub config_path: str = ""
+    /// What the descriptor sets say of each field, by full name.
+    pub docs: Map<str, str>
+    /// The names of the functions of plain CEL.
+    pub standard: Set<str>
+    /// The files that the descriptor sets describe, if they go together.
+    pub protos: Vec<cel.descriptor.File> = []
+}
+
+/// Whether the environment declares what expressions may refer to. If not, a
+/// name it does not know may well be right.
+pub fn Environment.is_declared(e: Environment) -> bool { !e.config_path.is_empty() }
+
+/// What a `.proto` file says of a field of a message, if anything.
+pub fn Environment.field_doc(e: Environment, message: Option<cel.types.Type>, field: str) -> str {
+    if message is .Some(t) && t.kind == .Message { e.docs.lookup("${t.name}.$field") ?? "" } else { "" }
+}
+
+/// Puts a failed operation on a file in the words of Go.
+pub fn io_text(operation: str, path: str, kind: std.sys.IoKind) -> str {
+    let did = if kind is .IsDir { "read" } else { operation.clone() }
+    let why = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(kind.message()) { why.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+    "$did $path: ${std.text.from_utf8_lossy(why.view_of())}"
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Unusable } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail unusable(io_text("open", path, kind)) }
+}
+
+/// Reads and validates a configuration.
+pub fn read_config(path: str) -> cel.config.Config needs { std.sys.Fs } fails { Unusable } {
+    let bytes = read_file(path)?
+    cel.config.read(bytes) catch { cel.config.Invalid { message } => fail unusable("$path: $message") }
+}
+
+/// The directory a path is in, by its text alone.
+pub fn directory_of(path: str) -> str {
+    let slash = path.rfind("/") ?? return "."
+    std.path.normalize(path[0..slash + 1].clone())
+}
+
+/// The working directory, by the name the shell has for it if that is right.
+priv fn working_directory() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let pwd = std.sys.Env.var("PWD") ?? ""
+    if pwd.starts_with("/") {
+        let here = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(".")) catch { _ => return .None }
+        let is_here = try {
+            let named = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(pwd))?
+            named.dev == here.dev && named.inode == here.inode
+        } catch { _ => false }
+        if is_here { return .Some(pwd) }
+    }
+    .Some(std.sys.Fs.resolve(".") catch { _ => return .None })
+}
+
+/// The path from the root, by its text alone.
+pub fn absolute(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if path.starts_with("/") { return .Some(std.path.normalize(path)) }
+    .Some(std.path.normalize("${working_directory()?}/$path"))
+}
+
+/// Finds the nearest configuration in a directory or one above it.
+pub fn find_config(directory: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let at = absolute(directory) ?? return ""
+    loop {
+        let candidate = if at == "/" { "/$CONFIG_NAME" } else { "$at/$CONFIG_NAME" }
+        let is_file = try { !(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(candidate))?.kind is .Dir) } catch { _ => false }
+        if is_file { return candidate }
+        if at == "/" { return "" }
+        at = directory_of(at)
+    }
+}
+
+/// Removes the space that starts each line of a comment, and what is around it.
+priv fn tidy_comment(text: str) -> str {
+    let out = ""
+    let first = true
+    for line in text.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        out.push(if line.starts_with(" ") { line[1..line.len()].clone() } else { line.clone() })
+    }
+    out.trim().clone()
+}
+
+priv fn path_key(path: Vec<i32>) -> str {
+    let out = ""
+    for n in path { out.push("$n.") }
+    out
+}
+
+priv fn add_docs(mut docs: Map<str, str>, comments: Map<str, str>, m: cel.descriptor.Message, name: str, path: str) {
+    for i in 0..m.fields.len() {
+        if comments.lookup("${path}2.$i.") is .Some(doc) { docs.insert("$name.${m.fields[i].name}", doc) }
+    }
+    for i in 0..m.messages.len() {
+        add_docs(mut docs, comments, m.messages[i], "$name.${m.messages[i].name}", "${path}3.$i.")
+    }
+}
+
+/// Merges descriptor sets, or gives nothing if their files contradict one
+/// another.
+priv fn merge_sets(sets: Vec<Vec<cel.descriptor.File>>) -> Vec<cel.descriptor.File> {
+    let out: Vec<cel.descriptor.File> = []
+    let seen: Set<str> = Set.new()
+    for files in sets {
+        for f in files {
+            if seen.contains(f.name) { continue }
+            seen.insert(f.name.clone())
+            out.push(f.clone())
+        }
+    }
+    if sets.len() > 1 {
+        let schema = cel.schema.Schema.new() catch { _ => return [] }
+        schema.add_set(out.clone()) catch { _ => return [] }
+    }
+    out
+}
+
+/// Builds the environment that options describe.
+pub fn load(o: Options) -> Environment needs { std.sys.Fs } fails { Unusable } {
+    let sets: Vec<Vec<cel.descriptor.File>> = []
+    for path in o.descriptor_sets {
+        let bytes = read_file(path)?
+        sets.push(cel.descriptor.read_set(bytes) catch {
+            _ => fail unusable("$path: not a FileDescriptorSet: proto: cannot parse invalid wire-format data")
+        })
+    }
+    let config = if o.config_path.is_empty() { cel.config.Config {} } else { read_config(o.config_path)? }
+    let env = assemble(config, o.extensions, sets)?
+    let standard: Set<str> = Set.new()
+    for f in cel.library.load("stdlib", 0).functions { standard.insert(f.name.clone()) }
+    let docs: Map<str, str> = Map.new()
+    for files in sets {
+        for f in files {
+            let comments: Map<str, str> = Map.new()
+            for c in f.comments {
+                let text = tidy_comment(if c.leading.is_empty() { c.trailing.clone() } else { c.leading.clone() })
+                if !text.is_empty() { comments.insert(path_key(c.path), text) }
+            }
+            for i in 0..f.messages.len() {
+                let m = f.messages[i]
+                add_docs(mut docs, comments, m, cel.schema.qualify(f.package, m.name), "4.$i.")
+            }
+        }
+    }
+    Environment { env, config_path: o.config_path.clone(), docs, standard, protos: merge_sets(sets) }
+}

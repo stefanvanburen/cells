@@ -1,0 +1,243 @@
+namespace cells
+
+/// A piece of text worth selecting as a whole: an expression, an entry of a map
+/// or a message, or a name in one.
+pub struct Span {
+    /// Byte offsets, which are only set if there is any text.
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub empty: bool = true
+    /// The pieces inside it, as indexes into [Spans.list].
+    pub children: Vec<u64> = []
+    /// The logical operator that joins the children, if one does.
+    chain: str = ""
+}
+
+/// The pieces of an expression. The parser records one token for each part of
+/// it, such as an operator or the parenthesis of a call, so that what it spans
+/// has to be put together from its parts and the tokens around them.
+pub struct Spans {
+    pub list: Vec<Span> = []
+    /// The span of each expression by id, without parentheses around it.
+    pub by_id: Map<i64, u64>
+    pub root: Option<u64> = .None
+}
+
+pub fn Spans.of(t: Tokens, a: cel.ast.Ast) -> Spans {
+    let s = Spans { by_id: Map.new() }
+    s.root = s.build(t, a, a.root)
+    s
+}
+
+fn Spans.new_span(mut s: Spans) -> u64 {
+    s.list.push(Span {})
+    s.list.len() - 1
+}
+
+fn Spans.extend(mut s: Spans, n: u64, start: u64, end: u64) {
+    let x = s.list[n]
+    let first = if x.empty { start } else { std.num.min(x.start, start) }
+    let last = std.num.max(x.end, end)
+    s.list[n].start = first
+    s.list[n].end = last
+    s.list[n].empty = false
+}
+
+/// Puts one span in another, unless it is empty.
+fn Spans.add(mut s: Spans, n: u64, child: Option<u64>) {
+    let c = child ?? return
+    if s.list[c].empty { return }
+    s.list[n].children.push(c)
+    s.extend(n, s.list[c].start, s.list[c].end)
+}
+
+/// Extends a span over a token.
+fn Spans.cover(mut s: Spans, t: Tokens, n: u64, token: Option<u64>) {
+    if token is .Some(i) { s.extend(n, t.list[i].start, t.list[i].end) }
+}
+
+fn Spans.cover_brackets(mut s: Spans, t: Tokens, n: u64, open: Option<u64>) {
+    s.cover(t, n, open)
+    s.cover(t, n, t.partner(open))
+}
+
+fn Spans.leaf(mut s: Spans, t: Tokens, token: Option<u64>) -> Option<u64> {
+    let i = token?
+    let n = s.new_span()
+    s.extend(n, t.list[i].start, t.list[i].end)
+    .Some(n)
+}
+
+/// The pairs of parentheses around text that spans some bytes, innermost first.
+pub fn parentheses(t: Tokens, start: u64, end: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if end == 0 { return out }
+    let first = t.containing(start)
+    let last = t.containing(end - 1)
+    loop {
+        let open = t.before(first)
+        let close = t.after(last)
+        // Those of a call hold its arguments instead.
+        if t.kind(open) != cel.lex.LPAREN || close.is_none() || t.partner(open) != close || t.is_name(t.before(open)) { return out }
+        out.push(open ?? 0)
+        first = open
+        last = close
+    }
+}
+
+/// Wraps a span in one for each pair of parentheses around it.
+fn Spans.group(mut s: Spans, t: Tokens, n: u64) -> u64 {
+    if s.list[n].empty { return n }
+    let out = n
+    for open in parentheses(t, s.list[n].start, s.list[n].end) {
+        let outer = s.new_span()
+        s.add(outer, .Some(out))
+        s.cover_brackets(t, outer, .Some(open))
+        out = outer
+    }
+    out
+}
+
+fn Spans.build(mut s: Spans, t: Tokens, a: cel.ast.Ast, e: u64) -> Option<u64> {
+    let id = a.exprs[e].id
+    let at = t.anchor(a, id)
+    // A macro is selected as the call it was written as, not its expansion.
+    if a.macro_calls.lookup(id) is .Some(m) && call_of(a, m) is .Some(call) {
+        let n = s.call(t, a, at, call)
+        s.by_id.insert(id, n)
+        return .Some(s.group(t, n))
+    }
+    if a.exprs[e].kind is .Unspecified { return .None }
+    if a.exprs[e].kind is .Ident(_) && t.written(a, id).is_none() { return .None }
+    let n = if call_of(a, e) is .Some(call) { s.call(t, a, at, call) } else { s.new_span() }
+    match a.exprs[e].kind {
+        .Unspecified | .Call { .. } => {}
+        .Literal(_) => {
+            let leaf = s.leaf(t, at)
+            s.add(n, leaf)
+            // A negative number is recorded at its sign.
+            if t.kind(at) == cel.lex.MINUS { s.cover(t, n, t.after(at)) }
+        }
+        .Ident(_) => if t.written(a, id) is .Some((start, end)) { s.extend(n, start, end) }
+        .Select { operand, .. } => {
+            let inner = s.build(t, a, operand)
+            s.add(n, inner)
+            if t.kind(at) == cel.lex.DOT {
+                let field = s.leaf(t, t.after(at))
+                s.add(n, field)
+            }
+        }
+        .List { elements, .. } => {
+            for x in elements {
+                let inner = s.build(t, a, x)
+                s.add(n, inner)
+            }
+            s.cover_brackets(t, n, at)
+        }
+        .MapLiteral(entries) => {
+            for m in entries {
+                let entry = s.new_span()
+                let key = s.build(t, a, m.key)
+                s.add(entry, key)
+                let value = s.build(t, a, m.value)
+                s.add(entry, value)
+                s.add(n, .Some(entry))
+            }
+            s.cover_brackets(t, n, at)
+        }
+        .Struct { fields, .. } => {
+            // The name of the message, which may have dots, is before the brace.
+            let name = s.new_span()
+            let i = t.before(at)
+            while t.is_name(i) {
+                s.cover(t, name, i)
+                let dot = t.before(i)
+                if t.kind(dot) != cel.lex.DOT { break }
+                s.cover(t, name, dot)
+                i = t.before(dot)
+            }
+            s.add(n, .Some(name))
+            for f in fields {
+                let entry = s.new_span()
+                // A field is recorded at its colon.
+                let colon = t.anchor(a, f.id)
+                if t.kind(colon) == cel.lex.COLON {
+                    let field = s.leaf(t, t.before(colon))
+                    s.add(entry, field)
+                }
+                let value = s.build(t, a, f.value)
+                s.add(entry, value)
+                s.add(n, .Some(entry))
+            }
+            s.cover_brackets(t, n, at)
+        }
+        // The range is all that is known to be written.
+        .Fold(f) => {
+            let range = s.build(t, a, f.range)
+            s.add(n, range)
+        }
+    }
+    s.by_id.insert(id, n)
+    .Some(s.group(t, n))
+}
+
+/// The span of a call, which may be of an operator, recorded at a token.
+fn Spans.call(mut s: Spans, t: Tokens, a: cel.ast.Ast, at: Option<u64>, call: Call) -> u64 {
+    let n = s.new_span()
+    if call.target is .Some(target) {
+        let inner = s.build(t, a, target)
+        s.add(n, inner)
+    }
+    // A function is recorded at its parenthesis, after its name.
+    if t.kind(at) == cel.lex.LPAREN {
+        let name = s.leaf(t, t.before(at))
+        s.add(n, name)
+    }
+    // The parser makes a balanced tree of a chain such as `a && b && c && d`,
+    // whose branches are not anything written.
+    let chain = if call.function == cel.ast.LOGICAL_AND || call.function == cel.ast.LOGICAL_OR { call.function.clone() } else { "" }
+    s.list[n].chain = chain.clone()
+    for arg in call.args {
+        let child = s.build(t, a, arg)
+        if !chain.is_empty() && child is .Some(c) && s.list[c].chain == chain {
+            for inner in s.list[c].children.clone() { s.add(n, .Some(inner)) }
+        } else {
+            s.add(n, child)
+        }
+    }
+    s.cover(t, n, at)
+    if t.kind(at) == cel.lex.LPAREN || t.kind(at) == cel.lex.LBRACKET { s.cover(t, n, t.partner(at)) }
+    n
+}
+
+/// The piece of a span that a byte offset is in, or else at the end of.
+priv fn Spans.child_at(s: Spans, n: u64, offset: u64) -> Option<u64> {
+    let touching: Option<u64> = .None
+    for c in s.list[n].children {
+        let x = s.list[c]
+        if x.start <= offset && offset < x.end { return .Some(c) }
+        if offset == x.end && touching.is_none() { touching = .Some(c) }
+    }
+    touching
+}
+
+/// The ranges of the ever larger pieces around a position, which gets a range of
+/// its own if it is not in any.
+pub fn selections(d: Document, at: Position) -> Vec<Range> {
+    let nowhere = [Range { start: at, end: at }]
+    if d.ast is .Some(a) {
+        let s = Spans.of(d.tokens, a)
+        let offset = offset_of(d.text, at)
+        let n = s.root ?? return nowhere
+        if s.list[n].empty || offset < s.list[n].start || offset > s.list[n].end { return nowhere }
+        let out: Vec<Range> = []
+        loop {
+            let r = range_at(d.text, s.list[n].start, s.list[n].end)
+            if !out.any({ o => o == r }) { out.push(r) }
+            n = s.child_at(n, offset) ?? break
+        }
+        out.reverse()
+        return out
+    }
+    nowhere
+}

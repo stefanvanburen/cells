@@ -1,0 +1,322 @@
+namespace cel.plan
+
+pub enum Step {
+    Constant { value: cel.value.Value }
+    /// What an attribute, which other steps can also refer to, stands for.
+    Attribute { attribute: u64 }
+    /// Whether the last qualifier of an attribute is there.
+    Test { attribute: u64 }
+    And { terms: Vec<u64> }
+    Or { terms: Vec<u64> }
+    Equal { left: u64, right: u64, negated: bool }
+    Call { call: Call }
+    List { elements: Vec<u64>, optional: Vec<bool>, any_optional: bool }
+    MapLiteral { entries: Vec<Entry>, any_optional: bool }
+    Message { name: str, fields: Vec<Field>, any_optional: bool }
+    Fold { fold: Fold }
+}
+
+pub struct Call {
+    pub function: str
+    /// The overload to use, or empty if that depends on the arguments.
+    pub overload: str
+    pub args: Vec<u64>
+    /// Whether all arguments are evaluated before any is looked at.
+    pub variadic: bool
+    /// Whether to add to the first argument in place.
+    pub grows: bool = false
+}
+
+pub struct Entry {
+    pub key: u64
+    pub value: u64
+    pub optional: bool
+}
+
+pub struct Field {
+    pub name: str
+    pub value: u64
+    pub optional: bool
+}
+
+pub struct Fold {
+    pub range: u64
+    pub var: str
+    pub var2: str
+    pub accu: str
+    pub init: u64
+    pub condition: u64
+    pub step: u64
+    pub result: u64
+}
+
+pub struct Node {
+    pub id: i64
+    pub step: Step
+}
+
+/// What the qualifiers of an attribute start from.
+pub enum Source {
+    /// `global` marks a name written with a leading dot.
+    Variable { name: str, global: bool }
+    Operand { node: u64 }
+    Choice { condition: u64, yes: u64, no: u64 }
+}
+
+pub enum Key {
+    Constant { value: cel.value.Value }
+    /// A field of a message.
+    Field { field: cel.schema.Field }
+    /// A field of a token.
+    Named { name: str }
+    Attribute { attribute: u64 }
+}
+
+pub struct Qualifier {
+    pub id: i64
+    pub key: Key
+    pub test_only: bool = false
+}
+
+pub struct Attribute {
+    pub id: i64
+    pub source: Source
+    pub qualifiers: Vec<Qualifier> = []
+}
+
+/// An expression laid out for evaluation. Steps come after those they use.
+pub struct Plan {
+    pub nodes: Vec<Node> = []
+    pub attributes: Vec<Attribute> = []
+    pub root: u64 = 0
+}
+
+/// An expression cel-go does not evaluate at all.
+pub struct Unplannable {}
+
+/// Functions with one implementation for all of their overloads.
+priv fn is_singleton(function: str) -> bool {
+    match function {
+        "-_" | "_%_" | "_*_" | "_+_" | "_-_" | "_/_" | "_<=_" | "_<_" | "_>=_" | "_>_" | "!_" | "@in" | "_in_" | "in" | "dyn" | "matches" | "size" | "type" => true
+        _ => false
+    }
+}
+
+/// Whether the second argument of a function is a regular expression.
+pub fn takes_regex(function: str) -> bool {
+    function == "matches" || function == "regex.extract" || function == "regex.extractAll" || function == "regex.replace"
+}
+
+priv fn Plan.add(mut p: Plan, id: i64, move step: Step) -> u64 {
+    p.nodes.push(Node { id, step })
+    p.nodes.len() - 1
+}
+
+priv fn Plan.attribute(mut p: Plan, id: i64, move source: Source) -> u64 {
+    p.attributes.push(Attribute { id, source })
+    p.attributes.len() - 1
+}
+
+/// The attribute a step stands for, or one that starts from its value.
+priv fn Plan.as_attribute(mut p: Plan, node: u64) -> u64 {
+    match p.nodes[node].step {
+        .Attribute(a) => a
+        .Test(a) => a
+        _ => p.attribute(p.nodes[node].id, .Operand { node })
+    }
+}
+
+/// Adds a qualifier to an attribute, or to both of those it chooses between.
+priv fn Plan.qualify(mut p: Plan, attribute: u64, q: Qualifier) {
+    if p.attributes[attribute].source is .Choice { yes, no, .. } {
+        let (first, second) = (yes, no)
+        p.qualify(first, q)
+        p.qualify(second, q)
+        return
+    }
+    p.attributes[attribute].qualifiers.push(q.clone())
+}
+
+/// The id errors in reading an attribute are reported at.
+pub fn Plan.attribute_id(p: Plan, attribute: u64) -> i64 {
+    let a = p.attributes[attribute]
+    if a.source is .Choice { yes, no, .. } {
+        let id = p.attribute_id(yes)
+        return if id == p.attribute_id(no) { id } else { a.id }
+    }
+    if a.qualifiers.is_empty() { a.id } else { a.qualifiers[a.qualifiers.len() - 1].id }
+}
+
+priv fn field_key(env: cel.env.Env, operand: Option<cel.types.Type>, name: str) -> Key {
+    let constant: Key = .Constant { value: .Text(name.clone()) }
+    let t = operand ?? return constant
+    let of = if t.is_optional() && t.params.len() == 1 { t.params[0].clone() } else { t.clone() }
+    if of.kind != .Message { return constant }
+    if env.schema.field(of.name, name) is .Some(f) { return .Field { field: f } }
+    if env.field_type(of.name, name).is_some() { .Named { name: name.clone() } } else { constant }
+}
+
+/// Whether a loop does nothing but gather what it returns, so that it can do so
+/// in place.
+priv fn gathers(a: cel.ast.Ast, f: cel.ast.Fold) -> Option<u64> {
+    if !f.accu.starts_with("@") || f.accu == f.var || f.accu == f.var2 { return .None }
+    if !is_named(a, f.result, f.accu) { return .None }
+    let step = f.step
+    if a.exprs[step].kind is .Call { function, args, .. } && function == cel.ast.CONDITIONAL && args.len() == 3 { step = args[1] }
+    if a.exprs[step].kind is .Call { function, args, .. } && args.len() >= 2 && is_named(a, args[0], f.accu) {
+        if function == cel.ast.ADD && args.len() == 2 && a.exprs[f.init].kind is .List { elements, .. } && elements.is_empty() {
+            if a.exprs[args[1]].kind is .List { elements: added, .. } && added.len() == 1 { return .Some(step) }
+        }
+        if function == "cel.@mapInsert" && !f.var.is_empty() && !f.var2.is_empty() && a.exprs[f.init].kind is .MapLiteral(entries) && entries.is_empty() {
+            return .Some(step)
+        }
+    }
+    .None
+}
+
+priv fn is_named(a: cel.ast.Ast, e: u64, name: str) -> bool { a.exprs[e].kind is .Ident(n) && n == name }
+
+priv fn plan_name(mut p: Plan, env: cel.env.Env, c: cel.check.Checked, id: i64, r: cel.check.Reference) -> u64 fails { Unplannable } {
+    if r.value is .Some(v) { return p.add(id, .Constant { value: cel.value.from_constant(v) }) }
+    if c.types.lookup(id) is .Some(t) && t.kind == .Type {
+        let found = env.find_type(r.name) ?? fail Unplannable {}
+        return p.add(id, .Constant { value: .Type(found) })
+    }
+    let global = r.name.starts_with(".")
+    let name = if global { r.name[1..r.name.len()].clone() } else { r.name.clone() }
+    let attribute = p.attribute(id, .Variable { name, global })
+    p.add(id, .Attribute { attribute })
+}
+
+priv fn plan_all(mut p: Plan, env: cel.env.Env, c: cel.check.Checked, exprs: Vec<u64>, growing: Option<u64>) -> Vec<u64> fails { Unplannable } {
+    let out: Vec<u64> = []
+    for e in exprs { out.push(plan_expr(mut p, env, c, e, growing)?) }
+    out
+}
+
+/// Plans expression `e` and those it is made of. `growing` is the call that adds
+/// to the accumulator of the innermost loop in place, if there is one.
+priv fn plan_expr(mut p: Plan, env: cel.env.Env, c: cel.check.Checked, e: u64, growing: Option<u64>) -> u64 fails { Unplannable } {
+    let id = c.ast.exprs[e].id
+    match c.ast.exprs[e].kind {
+        .Unspecified => fail Unplannable {}
+        .Literal(v) => p.add(id, .Constant { value: cel.value.from_constant(v) })
+        .Ident(name) => plan_name(mut p, env, c, id, c.references.lookup(id) ?? cel.check.Reference { name: name.clone() })?
+        .Select { operand, field, test_only } => {
+            if c.references.lookup(id) is .Some(r) { return plan_name(mut p, env, c, id, r)? }
+            let of = plan_expr(mut p, env, c, operand, growing)?
+            let attribute = p.as_attribute(of)
+            let key = field_key(env, c.types.lookup(c.ast.exprs[operand].id), field)
+            p.qualify(attribute, Qualifier { id, key, test_only })
+            p.add(id, if test_only { .Test { attribute } } else { .Attribute { attribute } })
+        }
+        .Call { target, function, args } => {
+            let all: Vec<u64> = []
+            if target is .Some(t) { all.push(t) }
+            for a in args { all.push(a) }
+            let planned = plan_all(mut p, env, c, all, growing)?
+            if function == cel.ast.LOGICAL_AND { return p.add(id, .And { terms: planned }) }
+            if function == cel.ast.LOGICAL_OR { return p.add(id, .Or { terms: planned }) }
+            if function == cel.ast.EQUALS || function == cel.ast.NOT_EQUALS {
+                return p.add(id, .Equal { left: planned[0], right: planned[1], negated: function == cel.ast.NOT_EQUALS })
+            }
+            if function == cel.ast.CONDITIONAL {
+                let yes = p.as_attribute(planned[1])
+                let no = p.as_attribute(planned[2])
+                let attribute = p.attribute(id, .Choice { condition: planned[0], yes, no })
+                return p.add(id, .Attribute { attribute })
+            }
+            if function == cel.ast.INDEX { return plan_index(mut p, env, c, id, planned)? }
+            let overloads: Vec<str> = if c.references.get_view(id) is .Some(r) { r.overloads.clone() } else { [] }
+            let implementations: u64 = 0
+            if env.functions.get_view(function) is .Some(f) {
+                for o in f.overloads {
+                    if env.implemented.contains(o.id) { implementations += 1 }
+                }
+            }
+            if implementations == 0 { fail Unplannable {} }
+            if env.max_regex > 0 && takes_regex(function) && p.nodes[planned[1]].step is .Constant { value: .Text(pattern) } {
+                let size = cel.regex.program_size(pattern) catch { _ => 0 }
+                if size.to_i64() > env.max_regex { fail Unplannable {} }
+            }
+            let overload = if overloads.len() == 1 { overloads[0].clone() } else { "" }
+            let dispatched = overload.is_empty() && implementations > 1 && !is_singleton(function)
+            p.add(id, .Call { call: Call {
+                function: function.clone()
+                overload
+                variadic: planned.len() > 2 || dispatched || function == "format"
+                args: planned
+                grows: growing == .Some(e)
+            } })
+        }
+        .List { elements, optional } => {
+            let planned = plan_all(mut p, env, c, elements, growing)?
+            let marks = Vec.filled(elements.len(), false)
+            for i in optional { marks[i] = true }
+            p.add(id, .List { elements: planned, optional: marks, any_optional: !optional.is_empty() })
+        }
+        .MapLiteral(entries) => {
+            let planned: Vec<Entry> = []
+            let any_optional = false
+            for m in entries {
+                let key = plan_expr(mut p, env, c, m.key, growing)?
+                let value = plan_expr(mut p, env, c, m.value, growing)?
+                planned.push(Entry { key, value, optional: m.optional })
+                if m.optional { any_optional = true }
+            }
+            p.add(id, .MapLiteral { entries: planned, any_optional })
+        }
+        .Struct { type_name, fields } => {
+            let name = env.candidates(type_name).find({ n => env.has_message(n) }) ?? fail Unplannable {}
+            let planned: Vec<Field> = []
+            let any_optional = false
+            for f in fields {
+                let value = plan_expr(mut p, env, c, f.value, growing)?
+                planned.push(Field { name: f.name.clone(), value, optional: f.optional })
+                if f.optional { any_optional = true }
+            }
+            p.add(id, .Message { name: name.clone(), fields: planned, any_optional })
+        }
+        .Fold(f) => {
+            let init = plan_expr(mut p, env, c, f.init, .None)?
+            let range = plan_expr(mut p, env, c, f.range, growing)?
+            let within = gathers(c.ast, f)
+            let condition = plan_expr(mut p, env, c, f.condition, within)?
+            let step = plan_expr(mut p, env, c, f.step, within)?
+            let result = plan_expr(mut p, env, c, f.result, .None)?
+            p.add(id, .Fold { fold: Fold { range, var: f.var.clone(), var2: f.var2.clone(), accu: f.accu.clone(), init, condition, step, result } })
+        }
+    }
+}
+
+priv fn plan_index(mut p: Plan, env: cel.env.Env, c: cel.check.Checked, id: i64, args: Vec<u64>) -> u64 fails { Unplannable } {
+    let operand = p.nodes[args[0]].id
+    let attribute = p.as_attribute(args[0])
+    let constant: Option<cel.value.Value> = if p.nodes[args[1]].step is .Constant(v) { .Some(v.clone()) } else { .None }
+    let key: Key = if constant is .Some(v) {
+        match v {
+            .Text(s) => field_key(env, c.types.lookup(operand), s)
+            .Bool(_) | .Int(_) | .Uint(_) | .Double(_) => .Constant { value: v.clone() }
+            _ => fail Unplannable {}
+        }
+    } else {
+        match p.nodes[args[1]].step {
+            .Attribute(a) | .Test(a) => .Attribute { attribute: a }
+            _ => .Attribute { attribute: p.attribute(id, .Operand { node: args[1] }) }
+        }
+    }
+    p.qualify(attribute, Qualifier { id, key })
+    p.add(id, .Attribute { attribute })
+}
+
+/// Lays out an expression that type-checked.
+pub fn plan(env: cel.env.Env, c: cel.check.Checked) -> Plan fails { Unplannable } {
+    for r in c.references.values() {
+        for o in r.overloads {
+            if !env.implemented.contains(o) { fail Unplannable {} }
+        }
+    }
+    let p = Plan {}
+    p.root = plan_expr(mut p, env, c, c.ast.root, .None)?
+    p
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "cells"
+    version: "0.9.0"
+    entry: "cells.main.main"
+    deps: [Dep { name: "proto", source: .Blood }, Dep { name: "time", source: .Blood, caps: [.Fs] }]
+}

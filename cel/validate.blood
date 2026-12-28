@@ -1,0 +1,269 @@
+namespace cel.validate
+
+/// A check of expressions that are otherwise well formed.
+pub struct Validator {
+    pub name: str
+    /// What the checks that enforce a limit allow.
+    pub limit: i64 = 0
+}
+
+pub const DURATION: str = "cel.validator.duration"
+pub const TIMESTAMP: str = "cel.validator.timestamp"
+pub const REGEX: str = "cel.validator.matches"
+pub const FORMAT: str = "cel.validator.string_format"
+pub const IP: str = "cel.validator.network.ip"
+pub const CIDR: str = "cel.validator.network.cidr"
+pub const HOMOGENEOUS: str = "cel.validator.homogeneous_literals"
+pub const COMPREHENSION_NESTING: str = "cel.validator.comprehension_nesting_limit"
+pub const BIND_NESTING: str = "cel.validator.bind_nesting_limit"
+pub const REGEX_SIZE: str = "cel.validator.regex_program_size_limit"
+
+priv struct Visitor {
+    checked: cel.check.Checked
+    line_starts: Vec<u64>
+    /// Every expression, its parts before itself.
+    order: Vec<u64> = []
+    /// What each expression is part of.
+    parents: Map<u64, u64>
+}
+
+priv fn Visitor.visit(mut s: Visitor, e: u64) {
+    let parts = cel.ast.parts(s.checked.ast, e)
+    for part in parts {
+        s.parents.insert(part, e)
+        s.visit(part)
+    }
+    s.order.push(e)
+}
+
+priv fn Visitor.report(mut s: Visitor, e: i64, move message: str) {
+    let at = if s.checked.ast.ranges.lookup(e) is .Some(r) { cel.ast.locate(s.line_starts, r.start) } else { cel.ast.NOWHERE }
+    s.checked.issues.add(e, at, message)
+}
+
+priv fn Visitor.id(s: Visitor, e: u64) -> i64 { s.checked.ast.exprs[e].id }
+
+priv fn Visitor.type(s: Visitor, id: i64) -> cel.types.Type { s.checked.types.lookup(id) ?? cel.types.Type.of(.Dyn) }
+
+/// Runs the validators on an expression that was checked without issues.
+pub fn validate(env: cel.env.Env, move checked: cel.check.Checked, line_starts: Vec<u64>) -> cel.check.Checked {
+    if env.validators.is_empty() { return checked }
+    let root = checked.ast.root
+    let s = Visitor { checked, line_starts: line_starts.clone(), parents: Map.new() }
+    s.visit(root)
+    let formats = env.validators.any({ v => v.name == FORMAT })
+    for v in env.validators {
+        match v.name {
+            "cel.validator.homogeneous_literals" => s.check_homogeneous(formats)
+            "cel.validator.comprehension_nesting_limit" => s.check_nesting(v.limit, false)
+            "cel.validator.bind_nesting_limit" => s.check_nesting(v.limit, true)
+            _ => {
+                for e in s.order.clone() {
+                    if s.checked.ast.exprs[e].kind is .Call { target, function, args } {
+                        let c = Call { id: s.id(e), target: target.clone(), function: function.clone(), args: args.clone() }
+                        s.check_call(env, v, c)
+                    }
+                }
+            }
+        }
+    }
+    s.checked.issues.sort()
+    s.checked
+}
+
+priv struct Call {
+    id: i64
+    target: Option<u64>
+    function: str
+    args: Vec<u64>
+}
+
+priv fn Visitor.literal(s: Visitor, e: u64) -> Option<cel.ast.Constant> {
+    if s.checked.ast.exprs[e].kind is .Literal(c) { .Some(c.clone()) } else { .None }
+}
+
+priv fn Visitor.check_call(mut s: Visitor, env: cel.env.Env, v: Validator, c: Call) {
+    match v.name {
+        "cel.validator.string_format" => s.check_format(env, c)
+        "cel.validator.regex_program_size_limit" => {
+            let regular = c.function.starts_with("regex.")
+            if !regular && c.function != "matches" { return }
+            let i: u64 = if !regular && c.target.is_some() { 0 } else { 1 }
+            if i >= c.args.len() || v.limit <= 0 { return }
+            let pattern = if s.literal(c.args[i]) is .Some(.Text(t)) { t.clone() } else { return }
+            let size = cel.regex.program_size(pattern) catch { _ => return }
+            if size.to_i64() > v.limit { s.report(s.id(c.args[i]), "regex program size $size exceeds limit of ${v.limit}") }
+        }
+        _ => {
+            let function = v.name[(v.name.rfind(".") ?? 0) + 1..v.name.len()].clone()
+            if c.function != function || c.args.is_empty() { return }
+            let value = s.literal(c.args[0]) ?? return
+            let text = if value is .Text(t) { t.clone() } else { "" }
+            let why = flaw(function, text)
+            match function {
+                "matches" | "ip" | "cidr" => {}
+                _ => {
+                    let kind: cel.types.TypeKind = if function == "duration" { .Duration } else { .Timestamp }
+                    let fits = value is .Text || value is .Int && kind == .Timestamp
+                    if !fits || !converts(value, kind) || c.target.is_some() || c.args.len() != 1 { why = "invalid" }
+                }
+            }
+            if !why.is_empty() { s.report(s.id(c.args[0]), "invalid $function argument${if why == "invalid" { "" } else { why }}") }
+        }
+    }
+}
+
+priv fn converts(c: cel.ast.Constant, kind: cel.types.TypeKind) -> bool {
+    cel.convert.to_kind(cel.value.Heap {}, cel.value.from_constant(c), kind) catch { _ => return false }
+    true
+}
+
+/// What is wrong with a regular expression, an address or a block of them:
+/// nothing if it is empty.
+priv fn flaw(function: str, text: str) -> str {
+    if function == "matches" { cel.regex.program_size(text) catch { _ => return "invalid" } }
+    if function == "ip" { cel.network.parse_address(text) catch { cel.network.Unfit { message } => return ": $message" } }
+    if function == "cidr" { cel.network.parse_block(text) catch { cel.network.Unfit { message } => return ": $message" } }
+    ""
+}
+
+/// Whether an expression loops over no elements, as those `cel.bind` expands to
+/// do.
+priv fn Visitor.is_empty_fold(s: Visitor, e: u64) -> bool {
+    let range = if s.checked.ast.exprs[e].kind is .Fold(f) { f.range } else { return false }
+    s.checked.ast.exprs[range].kind is .List { elements, .. } && elements.is_empty()
+}
+
+priv fn Visitor.is_bind(s: Visitor, e: u64) -> bool {
+    if !s.is_empty_fold(e) { return false }
+    let f = if s.checked.ast.exprs[e].kind is .Fold(f) { f.clone() } else { return false }
+    let never = s.literal(f.condition) is .Some(.Bool(b)) && !b
+    let step = if s.checked.ast.exprs[f.step].kind is .Ident(name) { name.clone() } else { "" }
+    f.var == "#unused" && never && step == f.accu
+}
+
+priv fn Visitor.check_nesting(mut s: Visitor, limit: i64, binds: bool) {
+    let folds: Vec<u64> = []
+    for e in s.order {
+        if if binds { s.is_bind(e) } else { s.checked.ast.exprs[e].kind is .Fold } { folds.push(e) }
+    }
+    if folds.len().to_i64() <= limit { return }
+    for e in folds {
+        let count: i64 = 0
+        let at: Option<u64> = .Some(e)
+        while at is .Some(i) {
+            if if binds { s.is_bind(i) } else { s.checked.ast.exprs[i].kind is .Fold && !s.is_empty_fold(i) } { count += 1 }
+            if count > limit {
+                s.report(s.id(e), "${if binds { "cel.bind" } else { "comprehension" }} exceeds nesting limit")
+                break
+            }
+            at = s.parents.lookup(i)
+        }
+    }
+}
+
+priv fn Visitor.is_in_format(s: Visitor, e: u64) -> bool {
+    let at = s.parents.lookup(e)
+    while at is .Some(i) {
+        if s.checked.ast.exprs[i].kind is .Call { function, .. } && function == "format" { return true }
+        at = s.parents.lookup(i)
+    }
+    false
+}
+
+priv fn Visitor.entry_type(s: Visitor, e: u64, optional: bool) -> cel.types.Type {
+    let t = s.type(s.id(e))
+    if optional && !t.params.is_empty() { t.params[0].clone() } else { t }
+}
+
+priv fn Visitor.mismatch(mut s: Visitor, e: u64, expected: cel.types.Type, found: cel.types.Type) {
+    s.report(s.id(e), "expected type '${expected.format()}' but found '${found.format()}'")
+}
+
+/// Checks that lists and maps hold values of one type, outside of the arguments
+/// of `format` if `exempt` is set.
+priv fn Visitor.check_homogeneous(mut s: Visitor, exempt: bool) {
+    for e in s.order.clone() {
+        if s.checked.ast.exprs[e].kind is .List { elements, optional } {
+            if exempt && s.is_in_format(e) { continue }
+            for i in 1..std.num.max(elements.len(), 1) {
+                let first = s.entry_type(elements[0], optional.any({ at => at == 0 }))
+                let t = s.entry_type(elements[i], optional.any({ at => at == i }))
+                if !first.is_equivalent(t) {
+                    s.mismatch(elements[i], first, t)
+                    break
+                }
+            }
+        }
+    }
+    for e in s.order.clone() {
+        if s.checked.ast.exprs[e].kind is .MapLiteral(entries) {
+            if exempt && s.is_in_format(e) { continue }
+            for i in 1..std.num.max(entries.len(), 1) {
+                let key = s.entry_type(entries[0].key, false)
+                let value = s.entry_type(entries[0].value, entries[0].optional)
+                let next_key = s.entry_type(entries[i].key, false)
+                let next = s.entry_type(entries[i].value, entries[i].optional)
+                if !key.is_equivalent(next_key) { s.mismatch(entries[i].key, key, next_key) }
+                if !value.is_equivalent(next) { s.mismatch(entries[i].value, value, next) }
+            }
+        }
+    }
+}
+
+/// Finds the part of an expression that `%s` cannot format.
+priv fn Visitor.unprintable(s: Visitor, e: u64) -> Option<i64> {
+    let id = s.id(e)
+    match s.type(id).kind {
+        .Dyn | .List | .Map | .Int | .Uint | .Double | .Bool | .Text | .Timestamp | .Bytes | .Duration | .Type | .Null => {}
+        _ => return .Some(id)
+    }
+    let parts: Vec<u64> = match s.checked.ast.exprs[e].kind {
+        .List { elements, .. } => elements.clone()
+        .MapLiteral(_) => cel.ast.parts(s.checked.ast, e)
+        _ => []
+    }
+    for part in parts {
+        if s.unprintable(part) is .Some(bad) { return .Some(bad) }
+    }
+    .None
+}
+
+/// Finds what about an argument a clause cannot format.
+priv fn Visitor.misfit(s: Visitor, letter: u8, arg: u64, version: u64) -> Option<i64> {
+    if letter == 's' { return s.unprintable(arg) }
+    let id = s.id(arg)
+    let kind = s.type(id).kind
+    let revised = version >= cel.format.REVISED
+    let fits = match letter {
+        'f' | 'e' => kind == .Double || (if revised { kind == .Int || kind == .Uint } else { kind == .Text })
+        'd' => kind == .Int || kind == .Uint || revised && kind == .Double
+        'b' => kind == .Int || kind == .Uint || kind == .Bool
+        'o' => kind == .Int || kind == .Uint
+        _ => kind == .Int || kind == .Uint || kind == .Text || kind == .Bytes
+    }
+    if fits || kind == .Dyn { .None } else { .Some(id) }
+}
+
+priv fn Visitor.check_format(mut s: Visitor, env: cel.env.Env, c: Call) {
+    if c.function != "format" || c.args.len() != 1 { return }
+    let source = if s.literal(c.target ?? return) is .Some(.Text(t)) { t.clone() } else { return }
+    let args = if s.checked.ast.exprs[c.args[0]].kind is .List { elements, .. } { elements.clone() } else { return }
+    if s.checked.references.lookup(c.id) is .Some(r) && !r.overloads.any({ o => o == "string_format" }) { return }
+    let version = env.libraries.lookup("strings") ?? 0
+    let r = cel.format.Reader.new(source, version)
+    let used: u64 = 0
+    while r.text(mut std.bytes.Bytes.new()) {
+        if r.at_end() { return s.report(c.id, "unexpected end of string") }
+        if used == args.len() { return s.report(c.id, "index $used out of range") }
+        let (letter, _) = r.clause() catch { cel.format.Failed { message, .. } => return s.report(c.id, message.clone()) }
+        if s.misfit(letter, args[used], version) is .Some(id) {
+            let name = s.type(id).type_name()
+            return s.report(id, "error during formatting: ${cel.format.misfit(letter, name, version)}")
+        }
+        used += 1
+    }
+    if args.len() > used {
+        s.report(c.id, "too many arguments supplied to string.format (expected $used, got ${args.len()})")
+    }
+}

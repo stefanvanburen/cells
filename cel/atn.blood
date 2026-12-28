@@ -1,0 +1,979 @@
+namespace cel.atn
+
+// Adaptive LL(*) prediction over the CEL grammar's transition network, as the
+// ANTLR 4 Go runtime implements it. CEL's syntax errors are worded in terms of
+// what this machinery expected and where it gave up, so it follows the runtime
+// closely, down to the order configurations are visited in.
+
+pub const EPSILON: i64 = -2
+pub const EOF: i64 = -1
+
+/// The alternative of a prediction that has none.
+pub const INVALID_ALT: i64 = 0
+
+const EDGE_EPSILON: i64 = 1
+const EDGE_RANGE: i64 = 2
+const EDGE_RULE: i64 = 3
+const EDGE_ATOM: i64 = 5
+const EDGE_ACTION: i64 = 6
+const EDGE_SET: i64 = 7
+const EDGE_PRECEDENCE: i64 = 10
+
+const STATE_BLOCK_START: i64 = 3
+const STATE_PLUS_BLOCK_START: i64 = 4
+const STATE_STAR_BLOCK_START: i64 = 5
+const STATE_RULE_STOP: i64 = 7
+const STATE_BLOCK_END: i64 = 8
+const STATE_STAR_LOOP_BACK: i64 = 9
+const STATE_STAR_LOOP_ENTRY: i64 = 10
+const STATE_PLUS_LOOP_BACK: i64 = 11
+const STATE_LOOP_END: i64 = 12
+
+/// A set of token types from [EPSILON] to 61, one bit each.
+@derive(Copy, Eq, Show)
+pub struct Tokens {
+    pub bits: u64 = 0
+}
+
+priv fn bit(t: i64) -> u64 { let one: u64 = 1
+    one << (t + 2).to_u64() }
+
+pub fn Tokens.has(s: Tokens, t: i64) -> bool { s.bits & bit(t) != 0 }
+
+pub fn Tokens.with(s: Tokens, t: i64) -> Tokens { Tokens { bits: s.bits | bit(t) } }
+
+pub fn Tokens.without(s: Tokens, t: i64) -> Tokens { Tokens { bits: s.bits & ~bit(t) } }
+
+pub fn Tokens.union(a: Tokens, b: Tokens) -> Tokens { Tokens { bits: a.bits | b.bits } }
+
+/// The token types in the set, in increasing order.
+pub fn Tokens.members(s: Tokens) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..62u64 {
+        let t = i.to_i64() - 2
+        if s.has(t) { out.push(t) }
+    }
+    out
+}
+
+@derive(Copy)
+struct Edge {
+    kind: i64
+    target: u64
+    /// The rule a rule edge calls is entered at `target` and returns to `follow`.
+    follow: u64 = 0
+    precedence: i64 = 0
+    /// The tokens an edge that consumes one matches.
+    label: Tokens = Tokens {}
+    /// The precedence rule an edge out of a rule's end returns from at the
+    /// outermost level, or -1.
+    outermost: i64 = -1
+}
+
+struct State {
+    kind: i64
+    rule: i64
+    edges: Vec<Edge>
+    /// The end of the block a block start opens.
+    end_state: u64 = 0
+    /// Whether every edge can be taken without consuming a token.
+    epsilon_only: bool = false
+    /// Whether this is the entry of the loop a left-recursive rule compiles to.
+    precedence_decision: bool = false
+}
+
+pub struct Network {
+    states: Vec<State>
+    rule_stops: Vec<u64>
+    decisions: Vec<u64>
+}
+
+priv fn Edge.is_epsilon(e: Edge) -> bool { !(e.kind == EDGE_ATOM || e.kind == EDGE_RANGE || e.kind == EDGE_SET) }
+
+priv fn next(v: [i64], mut at: u64) -> i64 {
+    at += 1
+    v[at - 1]
+}
+
+priv fn next_index(v: [i64], mut at: u64) -> u64 { next(v, mut at).to_u64() }
+
+priv fn add_edge(mut states: Vec<State>, from: u64, e: Edge) {
+    let first = states[from].edges.is_empty()
+    if first { states[from].epsilon_only = e.is_epsilon() } else if states[from].epsilon_only != e.is_epsilon() { states[from].epsilon_only = false }
+    states[from].edges.push(e)
+}
+
+/// Decodes [TABLE].
+pub fn Network.load() -> Network {
+    let v: Vec<i64> = []
+    for line in TABLE.lines() {
+        for word in line.split(" ") {
+            if !word.is_empty() { v.push(std.num.parse_i64(word) ?? 0) }
+        }
+    }
+    let at: u64 = 3
+    let states: Vec<State> = []
+    for _ in 0..next_index(v, mut at) {
+        let kind = next(v, mut at)
+        let rule = next(v, mut at)
+        let end_state: u64 = 0
+        if kind == STATE_LOOP_END || kind == STATE_BLOCK_START || kind == STATE_PLUS_BLOCK_START || kind == STATE_STAR_BLOCK_START {
+            end_state = next_index(v, mut at)
+        }
+        states.push(State { kind, rule, edges: [], end_state })
+    }
+    let non_greedy = next_index(v, mut at)
+    at += non_greedy
+    let precedence_starts: Vec<u64> = []
+    for _ in 0..next_index(v, mut at) { precedence_starts.push(next_index(v, mut at)) }
+    let rule_starts: Vec<u64> = []
+    for _ in 0..next_index(v, mut at) { rule_starts.push(next_index(v, mut at)) }
+    let modes = next_index(v, mut at)
+    at += modes
+    let sets: Vec<Tokens> = []
+    for _ in 0..next_index(v, mut at) {
+        let intervals = next_index(v, mut at)
+        let set = if next(v, mut at) != 0 { Tokens {}.with(EOF) } else { Tokens {} }
+        for _ in 0..intervals {
+            let lo = next(v, mut at)
+            let hi = next(v, mut at)
+            for t in lo..hi + 1 { set = set.with(t) }
+        }
+        sets.push(set)
+    }
+    for _ in 0..next_index(v, mut at) {
+        let from = next_index(v, mut at)
+        let target = next_index(v, mut at)
+        let kind = next(v, mut at)
+        let a = next(v, mut at)
+        let b = next(v, mut at)
+        let c = next(v, mut at)
+        let e = Edge { kind, target }
+        if kind == EDGE_RULE {
+            e = Edge { kind, target: a.to_u64(), follow: target, precedence: c }
+        } else if kind == EDGE_PRECEDENCE {
+            e.precedence = a
+        } else if kind == EDGE_ATOM {
+            e.label = Tokens {}.with(if c != 0 { EOF } else { a })
+        } else if kind == EDGE_SET {
+            e.label = sets[a.to_u64()]
+        } else if kind == EDGE_RANGE {
+            for t in a..b + 1 { e.label = e.label.with(t) }
+        }
+        add_edge(mut states, from, e)
+    }
+    let decisions: Vec<u64> = []
+    for _ in 0..next_index(v, mut at) { decisions.push(next_index(v, mut at)) }
+
+    let rule_stops = Vec.filled<u64>(rule_starts.len(), 0)
+    for i in 0..states.len() {
+        if states[i].kind == STATE_RULE_STOP { rule_stops[states[i].rule.to_u64()] = i }
+    }
+    let is_precedence_rule = Vec.filled<bool>(rule_starts.len(), false)
+    for s in precedence_starts { is_precedence_rule[states[s].rule.to_u64()] = true }
+    for i in 0..states.len() {
+        for j in 0..states[i].edges.len() {
+            let e = states[i].edges[j]
+            if e.kind != EDGE_RULE { continue }
+            let rule = states[e.target].rule
+            let outermost: i64 = if is_precedence_rule[rule.to_u64()] && e.precedence == 0 { rule } else { -1 }
+            add_edge(mut states, rule_stops[rule.to_u64()], Edge { kind: EDGE_EPSILON, target: e.follow, outermost })
+        }
+    }
+    for i in 0..states.len() {
+        if states[i].kind != STATE_STAR_LOOP_ENTRY || !is_precedence_rule[states[i].rule.to_u64()] { continue }
+        let end = states[i].edges[states[i].edges.len() - 1].target
+        if states[end].kind == STATE_LOOP_END && states[end].epsilon_only && states[states[end].edges[0].target].kind == STATE_RULE_STOP {
+            states[i].precedence_decision = true
+        }
+    }
+    Network { states, rule_stops, decisions }
+}
+
+// ---------------------------------------------------------------------------
+// Call stacks
+
+/// The caller of the outermost rule, which pops to nothing.
+const EMPTY_RETURN: u64 = 0x7FFFFFFF
+
+const CTX_EMPTY: u64 = 0
+const CTX_SINGLE: u64 = 1
+const CTX_ARRAY: u64 = 2
+
+// Call stacks are indices into `Sim.ctxs`, or `NO_CTX`.
+
+const NO_CTX: i64 = -1
+const EMPTY_CTX: i64 = 0
+
+/// A set of call stacks sharing their tails: each return state on top of the
+/// stacks of the parent beside it. Interned, so that equal stacks have equal
+/// indices.
+@derive(Eq, Hash)
+struct Stack {
+    kind: u64
+    parents: Vec<i64>
+    returns: Vec<u64>
+}
+
+// ---------------------------------------------------------------------------
+// Configurations
+
+/// A place prediction could be: a state, the alternative that led there, the
+/// rules to return through, and the precedence the parser must allow, or -1.
+@derive(Copy)
+struct Config {
+    state: u64
+    alt: i64
+    ctx: i64
+    pred: i64 = -1
+    outer: u64 = 0
+    suppressed: bool = false
+}
+
+@derive(Copy, Eq, Hash)
+struct ConfigKey {
+    state: u64
+    alt: i64
+    ctx: i64
+    pred: i64
+    suppressed: bool
+}
+
+/// Indices into [Sim.configs] in the order they were added, holding one
+/// configuration for each state, alternative and predicate.
+struct ConfigSet {
+    full: bool
+    ids: Vec<u64>
+    index: Map<ConfigKey, u64>
+    has_pred: bool = false
+}
+
+@derive(Copy)
+struct Prediction {
+    alt: i64
+    pred: i64
+}
+
+/// A state of the automaton prediction builds as it goes.
+struct Node {
+    ids: Vec<u64>
+    has_pred: bool
+    accept: bool = false
+    full_context: bool = false
+    prediction: i64 = 0
+    /// The predicates to choose an alternative by, when any apply.
+    choices: Vec<Prediction> = []
+}
+
+@derive(Copy, Eq, Hash)
+struct EdgeKey {
+    node: u64
+    token: i64
+}
+
+@derive(Copy, Eq, Hash)
+struct StartKey {
+    decision: u64
+    precedence: i64
+}
+
+const DEAD: i64 = -1
+
+// The rules being parsed are passed as `callers`: the state each was called
+// from, innermost last.
+
+/// What a prediction found: an alternative, or [INVALID_ALT] and the index of
+/// the token that ruled the last one out.
+@derive(Copy)
+pub struct Outcome {
+    pub alt: i64
+    pub stopped_at: u64 = 0
+}
+
+/// The network with everything predictions have learned about it, which later
+/// predictions reuse.
+pub struct Sim {
+    net: Network
+    ctxs: Vec<Stack>
+    ctx_ids: Map<Stack, i64>
+    configs: Vec<Config>
+    nodes: Vec<Node>
+    edges: Map<EdgeKey, i64>
+    starts: Map<StartKey, u64>
+    follows: Vec<Option<Tokens>>
+    /// The precedence of the rule being parsed.
+    precedence: i64 = 0
+    /// The decision being predicted.
+    entry: u64 = 0
+    /// The index of the furthest token the last prediction read.
+    pub reached: u64 = 0
+}
+
+pub fn Sim.new() -> Sim {
+    let net = Network.load()
+    let count = net.states.len()
+    let sim = Sim {
+        net, ctxs: [], ctx_ids: Map.new(), configs: [], nodes: [], edges: Map.new(), starts: Map.new()
+        follows: Vec.filled<Option<Tokens>>(count, .None)
+    }
+    let _ = intern(mut sim, Stack { kind: CTX_EMPTY, parents: [NO_CTX], returns: [EMPTY_RETURN] })
+    sim
+}
+
+priv fn intern(mut s: Sim, move stack: Stack) -> i64 {
+    if s.ctx_ids.lookup(stack) is .Some(id) { return id }
+    let id = s.ctxs.len().to_i64()
+    s.ctxs.push(stack.clone())
+    s.ctx_ids.insert(move stack, id)
+    id
+}
+
+priv fn single(mut s: Sim, parent: i64, ret: u64) -> i64 {
+    intern(mut s, Stack { kind: CTX_SINGLE, parents: [parent], returns: [ret] })
+}
+
+priv fn ctx_is_empty(s: Sim, c: i64) -> bool {
+    let k = s.ctxs[c.to_u64()]
+    k.kind == CTX_EMPTY || (k.kind == CTX_ARRAY && k.returns[0] == EMPTY_RETURN)
+}
+
+priv fn ctx_has_empty_path(s: Sim, c: i64) -> bool {
+    let k = s.ctxs[c.to_u64()]
+    k.returns[k.returns.len() - 1] == EMPTY_RETURN
+}
+
+priv fn array_of(mut s: Sim, c: i64) -> i64 {
+    let k = s.ctxs[c.to_u64()].clone()
+    if k.kind == CTX_ARRAY { return c }
+    if k.kind == CTX_EMPTY { return intern(mut s, Stack { kind: CTX_ARRAY, parents: [], returns: [] }) }
+    intern(mut s, Stack { kind: CTX_ARRAY, parents: k.parents, returns: k.returns })
+}
+
+/// The stacks in either `a` or `b`. When `wildcard` is set the empty stack
+/// stands for any caller, and so absorbs every other.
+priv fn merge(mut s: Sim, a: i64, b: i64, wildcard: bool) -> i64 {
+    if a == b { return a }
+    let ka = s.ctxs[a.to_u64()].clone()
+    let kb = s.ctxs[b.to_u64()].clone()
+    if ka.kind == CTX_SINGLE && kb.kind == CTX_SINGLE {
+        let ra = ka.returns[0]
+        let rb = kb.returns[0]
+        let pa = ka.parents[0]
+        let pb = kb.parents[0]
+        if ra == rb {
+            let parent = merge(mut s, pa, pb, wildcard)
+            if parent == pa { return a }
+            if parent == pb { return b }
+            return single(mut s, parent, ra)
+        }
+        if ra > rb { return intern(mut s, Stack { kind: CTX_ARRAY, parents: [pb, pa], returns: [rb, ra] }) }
+        return intern(mut s, Stack { kind: CTX_ARRAY, parents: [pa, pb], returns: [ra, rb] })
+    }
+    if wildcard {
+        if ctx_is_empty(s, a) { return a }
+        if ctx_is_empty(s, b) { return b }
+    }
+    let la = array_of(mut s, a)
+    let lb = array_of(mut s, b)
+    let xa = s.ctxs[la.to_u64()].clone()
+    let xb = s.ctxs[lb.to_u64()].clone()
+    let parents: Vec<i64> = []
+    let returns: Vec<u64> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < xa.returns.len() || j < xb.returns.len() {
+        if j == xb.returns.len() || (i < xa.returns.len() && xa.returns[i] < xb.returns[j]) {
+            parents.push(xa.parents[i])
+            returns.push(xa.returns[i])
+            i += 1
+        } else if i == xa.returns.len() || xb.returns[j] < xa.returns[i] {
+            parents.push(xb.parents[j])
+            returns.push(xb.returns[j])
+            j += 1
+        } else {
+            let pa = xa.parents[i]
+            let pb = xb.parents[j]
+            parents.push(if pa == pb { pa } else { merge(mut s, pa, pb, wildcard) })
+            returns.push(xa.returns[i])
+            i += 1
+            j += 1
+        }
+    }
+    if returns.len() == 1 && xa.returns.len() + xb.returns.len() > 1 { return single(mut s, parents[0], returns[0]) }
+    intern(mut s, Stack { kind: CTX_ARRAY, parents, returns })
+}
+
+priv fn stack_of(mut s: Sim, callers: Vec<u64>) -> i64 {
+    let ctx = EMPTY_CTX
+    for i in 0..callers.len() {
+        let from = callers[i]
+        let follow = s.net.states[from].edges[0].follow
+        ctx = single(mut s, ctx, follow)
+    }
+    ctx
+}
+
+// ---------------------------------------------------------------------------
+// Follow sets
+
+@derive(Copy, Eq, Hash)
+struct Visit {
+    state: u64
+    ctx: i64
+}
+
+priv fn look(mut s: Sim, state: u64, ctx: i64, mut out: Tokens, mut busy: Set<Visit>, mut called: Vec<bool>) {
+    if !busy.insert(Visit { state, ctx }) { return }
+    if s.net.states[state].kind == STATE_RULE_STOP {
+        if ctx == NO_CTX { out = out.with(EPSILON)
+            return }
+        if ctx_is_empty(s, ctx) { out = out.with(EOF)
+            return }
+        let rule = s.net.states[state].rule.to_u64()
+        let removed = called[rule]
+        called[rule] = false
+        let k = s.ctxs[ctx.to_u64()].clone()
+        for i in 0..k.returns.len() { look(mut s, k.returns[i], k.parents[i], mut out, mut busy, mut called) }
+        if removed { called[rule] = true }
+        return
+    }
+    for i in 0..s.net.states[state].edges.len() {
+        let e = s.net.states[state].edges[i]
+        if e.kind == EDGE_RULE {
+            let rule = s.net.states[e.target].rule.to_u64()
+            if called[rule] { continue }
+            let inner = single(mut s, ctx, e.follow)
+            called[rule] = true
+            look(mut s, e.target, inner, mut out, mut busy, mut called)
+            called[rule] = false
+        } else if e.is_epsilon() {
+            look(mut s, e.target, ctx, mut out, mut busy, mut called)
+        } else {
+            out = out.union(e.label)
+        }
+    }
+}
+
+/// The tokens that can come next from `state` within its rule, with [EPSILON]
+/// among them if the rule can end first.
+pub fn Sim.next_tokens(mut s: Sim, state: u64) -> Tokens {
+    if s.follows[state] is .Some(known) { return known }
+    let out = Tokens {}
+    let busy: Set<Visit> = Set.new()
+    let called = Vec.filled<bool>(s.net.rule_stops.len(), false)
+    look(mut s, state, NO_CTX, mut out, mut busy, mut called)
+    s.follows[state] = .Some(out)
+    out
+}
+
+/// The tokens that can follow the one matched at `state`, looking through the
+/// ends of the rules in `callers`.
+pub fn Sim.tokens_after(mut s: Sim, state: u64, callers: Vec<u64>) -> Tokens {
+    let ctx = stack_of(mut s, callers)
+    let out = Tokens {}
+    let busy: Set<Visit> = Set.new()
+    let called = Vec.filled<bool>(s.net.rule_stops.len(), false)
+    let target = s.net.states[state].edges[0].target
+    look(mut s, target, ctx, mut out, mut busy, mut called)
+    out
+}
+
+/// The tokens the parser would accept at `state`.
+pub fn Sim.expected(mut s: Sim, state: u64, callers: Vec<u64>) -> Tokens {
+    let following = s.next_tokens(state)
+    if !following.has(EPSILON) { return following }
+    let expected = following.without(EPSILON)
+    for i in 0..callers.len() {
+        if !following.has(EPSILON) { break }
+        let from = callers[callers.len() - 1 - i]
+        let follow = s.net.states[from].edges[0].follow
+        following = s.next_tokens(follow)
+        expected = expected.union(following).without(EPSILON)
+    }
+    if following.has(EPSILON) { expected.with(EOF) } else { expected }
+}
+
+/// The tokens that let some rule in `callers` carry on.
+pub fn Sim.recovery_set(mut s: Sim, callers: Vec<u64>) -> Tokens {
+    let out = Tokens {}
+    for from in callers {
+        let follow = s.net.states[from].edges[0].follow
+        out = out.union(s.next_tokens(follow))
+    }
+    out.without(EPSILON)
+}
+
+/// How a state takes part in a loop or choice, which decides how the parser
+/// recovers there.
+@derive(Copy, Eq)
+pub enum Role {
+    Choice
+    LoopBack
+    Other
+}
+
+pub fn Sim.role(s: Sim, state: u64) -> Role {
+    let k = s.net.states[state].kind
+    if k == STATE_BLOCK_START || k == STATE_STAR_BLOCK_START || k == STATE_PLUS_BLOCK_START || k == STATE_STAR_LOOP_ENTRY { return .Choice }
+    if k == STATE_PLUS_LOOP_BACK || k == STATE_STAR_LOOP_BACK { return .LoopBack }
+    .Other
+}
+
+// ---------------------------------------------------------------------------
+// Closure
+
+priv fn new_config(mut s: Sim, c: Config) -> u64 {
+    s.configs.push(c)
+    s.configs.len() - 1
+}
+
+priv fn new_set(full: bool) -> ConfigSet { ConfigSet { full, ids: [], index: Map.new() } }
+
+priv fn is_stop(s: Sim, id: u64) -> bool { s.net.states[s.configs[id].state].kind == STATE_RULE_STOP }
+
+priv fn add(mut s: Sim, mut set: ConfigSet, id: u64) {
+    let c = s.configs[id]
+    if c.pred >= 0 { set.has_pred = true }
+    let key = ConfigKey { state: c.state, alt: c.alt, ctx: 0, pred: c.pred, suppressed: false }
+    let found = set.index.lookup(key)
+    let .Some(old) = found else {
+        set.index.insert(key, id)
+        set.ids.push(id)
+        return
+    }
+    let merged = merge(mut s, s.configs[old].ctx, c.ctx, !set.full)
+    if c.outer > s.configs[old].outer { s.configs[old].outer = c.outer }
+    if c.suppressed { s.configs[old].suppressed = true }
+    s.configs[old].ctx = merged
+}
+
+priv fn key_of(c: Config) -> ConfigKey { ConfigKey { state: c.state, alt: c.alt, ctx: c.ctx, pred: c.pred, suppressed: c.suppressed } }
+
+/// Whether `c` can skip re-entering the loop of a left-recursive rule, because
+/// everything it could return to is that same loop.
+priv fn can_skip_loop(s: Sim, c: Config) -> bool {
+    let p = c.state
+    let state = s.net.states[p]
+    if state.kind != STATE_STAR_LOOP_ENTRY || !state.precedence_decision || ctx_is_empty(s, c.ctx) || ctx_has_empty_path(s, c.ctx) { return false }
+    let returns = s.ctxs[c.ctx.to_u64()].returns
+    for r in returns {
+        if s.net.states[r].rule != state.rule { return false }
+    }
+    let block_end = s.net.states[state.edges[0].target].end_state
+    for r in returns {
+        let ret = s.net.states[r]
+        if ret.edges.len() != 1 || !ret.edges[0].is_epsilon() { return false }
+        // The target of a rule edge, not where it returns to.
+        let target = ret.edges[0].target
+        if ret.kind == STATE_BLOCK_END && target == p { continue }
+        if r == block_end || target == block_end { continue }
+        let after = s.net.states[target]
+        if after.kind == STATE_BLOCK_END && after.edges.len() == 1 && after.edges[0].is_epsilon() && after.edges[0].target == p { continue }
+        return false
+    }
+    true
+}
+
+@derive(Copy)
+struct Mode {
+    collect: bool
+    full: bool
+    eof_epsilon: bool
+}
+
+priv fn step(mut s: Sim, c: Config, e: Edge, mode: Mode, in_context: bool) -> Option<Config> {
+    if e.kind == EDGE_RULE {
+        let ctx = single(mut s, c.ctx, e.follow)
+        return .Some(Config { state: e.target, ctx, ..c })
+    }
+    if e.kind == EDGE_PRECEDENCE && mode.collect && in_context {
+        if mode.full {
+            if e.precedence < s.precedence { return .None }
+        } else {
+            let pred = if c.pred >= 0 && c.pred < e.precedence { c.pred } else { e.precedence }
+            return .Some(Config { state: e.target, pred, ..c })
+        }
+    }
+    if !e.is_epsilon() && !(mode.eof_epsilon && e.label.has(EOF)) { return .None }
+    .Some(Config { state: e.target, ..c })
+}
+
+priv fn closure(mut s: Sim, start: u64, mut set: ConfigSet, mut busy: Set<ConfigKey>, mode: Mode, depth: i64) {
+    let stack: Vec<u64> = [start]
+    while !stack.is_empty() {
+        let id = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        let c = s.configs[id]
+        if s.net.states[c.state].kind == STATE_RULE_STOP {
+            if !ctx_is_empty(s, c.ctx) {
+                let k = s.ctxs[c.ctx.to_u64()].clone()
+                for i in 0..k.returns.len() {
+                    if k.returns[i] == EMPTY_RETURN {
+                        if mode.full {
+                            let bare = new_config(mut s, Config { ctx: EMPTY_CTX, ..c })
+                            add(mut s, mut set, bare)
+                        } else {
+                            closure_work(mut s, id, mut set, mut busy, mode, depth)
+                        }
+                        continue
+                    }
+                    stack.push(new_config(mut s, Config { state: k.returns[i], ctx: k.parents[i], suppressed: false, ..c }))
+                }
+                continue
+            }
+            if mode.full {
+                add(mut s, mut set, id)
+                continue
+            }
+        }
+        closure_work(mut s, id, mut set, mut busy, mode, depth)
+    }
+}
+
+priv fn closure_work(mut s: Sim, id: u64, mut set: ConfigSet, mut busy: Set<ConfigKey>, mode: Mode, depth: i64) {
+    let state = s.configs[id].state
+    if !s.net.states[state].epsilon_only { add(mut s, mut set, id) }
+    let stopped = s.net.states[state].kind == STATE_RULE_STOP
+    for i in 0..s.net.states[state].edges.len() {
+        // Adding to the set can merge call stacks into this configuration.
+        let c = s.configs[id]
+        if i == 0 && can_skip_loop(s, c) { continue }
+        let e = s.net.states[state].edges[i]
+        let inner = Mode { collect: mode.collect && e.kind != EDGE_ACTION, ..mode }
+        let .Some(n) = step(mut s, c, e, inner, depth == 0) else { continue }
+        let deeper = depth
+        if stopped {
+            let entry = s.net.states[s.entry]
+            if entry.precedence_decision && e.outermost == entry.rule { n.suppressed = true }
+            n.outer += 1
+            if !busy.insert(key_of(n)) { continue }
+            deeper -= 1
+        } else {
+            if !e.is_epsilon() && !busy.insert(key_of(n)) { continue }
+            if e.kind == EDGE_RULE && deeper >= 0 { deeper += 1 }
+        }
+        let next_id = new_config(mut s, n)
+        closure(mut s, next_id, mut set, mut busy, inner, deeper)
+    }
+}
+
+priv fn start_set(mut s: Sim, ctx: i64, full: bool) -> ConfigSet {
+    let set = new_set(full)
+    let entry = s.entry
+    for i in 0..s.net.states[entry].edges.len() {
+        let target = s.net.states[entry].edges[i].target
+        let id = new_config(mut s, Config { state: target, alt: i.to_i64() + 1, ctx })
+        let busy: Set<ConfigKey> = Set.new()
+        closure(mut s, id, mut set, mut busy, Mode { collect: true, full, eof_epsilon: false }, 0)
+    }
+    set
+}
+
+/// Drops what the current precedence rules out from the start of a
+/// left-recursive rule's loop.
+priv fn filter_precedence(mut s: Sim, set: ConfigSet) -> ConfigSet {
+    let out = new_set(set.full)
+    let first: Map<u64, i64> = Map.new()
+    for id in set.ids {
+        let c = s.configs[id]
+        if c.alt != 1 || (c.pred >= 0 && c.pred < s.precedence) { continue }
+        first.insert(c.state, c.ctx)
+        let kept = new_config(mut s, Config { pred: -1, ..c })
+        add(mut s, mut out, kept)
+    }
+    for id in set.ids {
+        let c = s.configs[id]
+        if c.alt == 1 { continue }
+        if !c.suppressed && first.lookup(c.state) is .Some(ctx) && ctx == c.ctx { continue }
+        let kept = new_config(mut s, c)
+        add(mut s, mut out, kept)
+    }
+    out
+}
+
+priv fn unique_alt(s: Sim, ids: Vec<u64>) -> i64 {
+    let alt = INVALID_ALT
+    for id in ids {
+        let a = s.configs[id].alt
+        if alt == INVALID_ALT { alt = a } else if a != alt { return INVALID_ALT }
+    }
+    alt
+}
+
+priv fn all_stopped(s: Sim, ids: Vec<u64>) -> bool {
+    for id in ids {
+        if !is_stop(s, id) { return false }
+    }
+    true
+}
+
+priv fn same_configs(s: Sim, a: Vec<u64>, b: Vec<u64>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if key_of(s.configs[a[i]]) != key_of(s.configs[b[i]]) { return false }
+    }
+    true
+}
+
+/// The configurations reached from `from` by consuming `t`.
+priv fn reach(mut s: Sim, from: Vec<u64>, t: i64, full: bool) -> ConfigSet {
+    let moved = new_set(full)
+    let stopped: Vec<u64> = []
+    for id in from {
+        if is_stop(s, id) {
+            if full || t == EOF { stopped.push(id) }
+            continue
+        }
+        let c = s.configs[id]
+        for i in 0..s.net.states[c.state].edges.len() {
+            let e = s.net.states[c.state].edges[i]
+            if e.is_epsilon() || !e.label.has(t) { continue }
+            let n = new_config(mut s, Config { state: e.target, ..c })
+            add(mut s, mut moved, n)
+        }
+    }
+    if stopped.is_empty() && t != EOF && (moved.ids.len() == 1 || unique_alt(s, moved.ids) != INVALID_ALT) { return moved }
+    let out = new_set(full)
+    let busy: Set<ConfigKey> = Set.new()
+    for id in moved.ids {
+        closure(mut s, id, mut out, mut busy, Mode { collect: false, full, eof_epsilon: t == EOF }, 0)
+    }
+    if t == EOF && !all_stopped(s, out.ids) {
+        let to_end = same_configs(s, out.ids, moved.ids)
+        let ended = new_set(full)
+        for id in out.ids {
+            if is_stop(s, id) {
+                add(mut s, mut ended, id)
+                continue
+            }
+            let c = s.configs[id]
+            if to_end && s.net.states[c.state].epsilon_only && s.next_tokens(c.state).has(EPSILON) {
+                let stop = s.net.rule_stops[s.net.states[c.state].rule.to_u64()]
+                let n = new_config(mut s, Config { state: stop, ..c })
+                add(mut s, mut ended, n)
+            }
+        }
+        out = ended
+    }
+    let has_stop = false
+    for id in out.ids {
+        if is_stop(s, id) { has_stop = true }
+    }
+    if !full || !has_stop {
+        for id in stopped { add(mut s, mut out, id) }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Prediction
+
+@derive(Copy, Eq, Hash)
+struct Place {
+    state: u64
+    ctx: i64
+}
+
+priv fn alt_bit(alt: i64) -> u64 { let one: u64 = 1
+    one << alt.to_u64() }
+
+priv fn lowest(alts: u64) -> i64 {
+    for i in 0..64u64 {
+        if (alts >> i) & 1 == 1 { return i.to_i64() }
+    }
+    INVALID_ALT
+}
+
+priv fn is_one(alts: u64) -> bool { alts != 0 && alts & (alts - 1) == 0 }
+
+/// The alternatives at each distinct state and call stack, one bit each.
+priv fn alt_subsets(s: Sim, ids: Vec<u64>) -> Vec<u64> {
+    let at: Map<Place, u64> = Map.new()
+    let out: Vec<u64> = []
+    for id in ids {
+        let c = s.configs[id]
+        let place = Place { state: c.state, ctx: c.ctx }
+        if at.lookup(place) is .Some(i) {
+            out[i] |= alt_bit(c.alt)
+        } else {
+            at.insert(place, out.len())
+            out.push(alt_bit(c.alt))
+        }
+    }
+    out
+}
+
+priv fn conflicts(s: Sim, ids: Vec<u64>, subsets: Vec<u64>) -> bool {
+    if all_stopped(s, ids) { return true }
+    let conflicting = false
+    for alts in subsets {
+        if !is_one(alts) { conflicting = true }
+    }
+    if !conflicting { return false }
+    let by_state: Map<u64, u64> = Map.new()
+    for id in ids {
+        let c = s.configs[id]
+        by_state.insert(c.state, (by_state.lookup(c.state) ?? 0) | alt_bit(c.alt))
+    }
+    for alts in by_state.values_view() {
+        if is_one(alts) { return false }
+    }
+    true
+}
+
+priv fn make_node(mut s: Sim, move set: ConfigSet) -> u64 {
+    s.nodes.push(Node { ids: set.ids.clone(), has_pred: set.has_pred })
+    s.nodes.len() - 1
+}
+
+priv fn target_node(mut s: Sim, node: u64, t: i64) -> i64 {
+    let key = EdgeKey { node, token: t }
+    if s.edges.lookup(key) is .Some(known) { return known }
+    let from = s.nodes[node].ids.clone()
+    let set = reach(mut s, from, t, false)
+    if set.ids.is_empty() {
+        s.edges.insert(key, DEAD)
+        return DEAD
+    }
+    let ids = set.ids.clone()
+    let has_pred = set.has_pred
+    let n = make_node(mut s, move set)
+    let alts: u64 = 0
+    let unique = unique_alt(s, ids)
+    if unique != INVALID_ALT {
+        alts = alt_bit(unique)
+        s.nodes[n].accept = true
+        s.nodes[n].prediction = unique
+    } else {
+        let subsets = alt_subsets(s, ids)
+        if conflicts(s, ids, subsets) {
+            for a in subsets { alts |= a }
+            s.nodes[n].accept = true
+            s.nodes[n].full_context = true
+            s.nodes[n].prediction = lowest(alts)
+        }
+    }
+    if s.nodes[n].accept && has_pred {
+        let choices: Vec<Prediction> = []
+        let guarded = false
+        for alt in 1..s.net.states[s.entry].edges.len().to_i64() + 1 {
+            if alts & alt_bit(alt) == 0 { continue }
+            let free = false
+            for id in ids {
+                let c = s.configs[id]
+                if c.alt == alt && c.pred < 0 { free = true }
+            }
+            if free {
+                choices.push(Prediction { alt, pred: -1 })
+                continue
+            }
+            for id in ids {
+                let c = s.configs[id]
+                if c.alt == alt { choices.push(Prediction { alt, pred: c.pred }) }
+            }
+            guarded = true
+        }
+        if guarded { s.nodes[n].choices = choices }
+    }
+    s.edges.insert(key, n.to_i64())
+    n.to_i64()
+}
+
+priv fn allowed(s: Sim, choices: Vec<Prediction>) -> u64 {
+    let alts: u64 = 0
+    for c in choices {
+        if c.pred < 0 || c.pred >= s.precedence { alts |= alt_bit(c.alt) }
+    }
+    alts
+}
+
+priv fn lowest_finished(s: Sim, ids: Vec<u64>, valid: bool) -> i64 {
+    let alts: u64 = 0
+    for id in ids {
+        let c = s.configs[id]
+        if (c.pred < 0 || c.pred >= s.precedence) != valid { continue }
+        if c.outer > 0 || (is_stop(s, id) && ctx_has_empty_path(s, c.ctx)) { alts |= alt_bit(c.alt) }
+    }
+    lowest(alts)
+}
+
+/// The alternative that had finished the rule by the time no token could be
+/// consumed, preferring one the precedence allows.
+priv fn finished_alt(s: Sim, ids: Vec<u64>) -> i64 {
+    let alt = lowest_finished(s, ids, true)
+    if alt != INVALID_ALT { alt } else { lowest_finished(s, ids, false) }
+}
+
+priv fn predict_full(mut s: Sim, tokens: [i64], from: u64, callers: Vec<u64>) -> Outcome {
+    let ctx = stack_of(mut s, callers)
+    let previous = start_set(mut s, ctx, true).ids
+    let at = from
+    loop {
+        if at > s.reached { s.reached = at }
+        let t = tokens[at]
+        let next = reach(mut s, previous, t, true).ids
+        if next.is_empty() { return Outcome { alt: finished_alt(s, previous), stopped_at: at } }
+        let unique = unique_alt(s, next)
+        if unique != INVALID_ALT { return Outcome { alt: unique } }
+        let viable = INVALID_ALT
+        let single_viable = true
+        for alts in alt_subsets(s, next) {
+            let low = lowest(alts)
+            if viable == INVALID_ALT { viable = low } else if low != viable { single_viable = false }
+        }
+        if single_viable { return Outcome { alt: viable } }
+        previous = next
+        if t != EOF { at += 1 }
+    }
+}
+
+/// Chooses an alternative of `decision` by reading the token types in
+/// `tokens`, which end with [EOF], from index `from`.
+pub fn Sim.predict(mut s: Sim, decision: u64, tokens: [i64], from: u64, precedence: i64, callers: Vec<u64>) -> Outcome {
+    s.precedence = precedence
+    s.reached = from
+    s.entry = s.net.decisions[decision]
+    let by_precedence = s.net.states[s.entry].precedence_decision
+    let key = StartKey { decision, precedence: if by_precedence { precedence } else { -1 } }
+    let node: u64 = 0
+    if s.starts.lookup(key) is .Some(known) {
+        node = known
+    } else {
+        let set = start_set(mut s, EMPTY_CTX, false)
+        if by_precedence { set = filter_precedence(mut s, set) }
+        node = make_node(mut s, move set)
+        s.starts.insert(key, node)
+    }
+    let at = from
+    loop {
+        if at > s.reached { s.reached = at }
+        let t = tokens[at]
+        let target = target_node(mut s, node, t)
+        if target == DEAD { return Outcome { alt: finished_alt(s, s.nodes[node].ids), stopped_at: at } }
+        node = target.to_u64()
+        if s.nodes[node].full_context {
+            if !s.nodes[node].choices.is_empty() {
+                let alts = allowed(s, s.nodes[node].choices)
+                if is_one(alts) { return Outcome { alt: lowest(alts) } }
+            }
+            return predict_full(mut s, tokens, from, callers)
+        }
+        if s.nodes[node].accept {
+            if s.nodes[node].choices.is_empty() { return Outcome { alt: s.nodes[node].prediction } }
+            return Outcome { alt: lowest(allowed(s, s.nodes[node].choices)), stopped_at: from }
+        }
+        if t != EOF { at += 1 }
+    }
+}
+
+test "the network has the shape its table declares" {
+    let net = Network.load()
+    assert net.states.len() == 259
+    assert net.rule_stops.len() == 17
+    assert net.decisions.len() == 36
+}
+
+test "an expression can start with these tokens" {
+    let sim = Sim.new()
+    assert sim.next_tokens(37).members() == [10, 12, 14, 16, 18, 19, 26, 27, 28, 31, 32, 33, 34, 35, 36]
+}

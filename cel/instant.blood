@@ -1,0 +1,397 @@
+namespace cel.instant
+
+pub const MIN_SECOND: i64 = -62135596800
+pub const MAX_SECOND: i64 = 253402300799
+pub const SECOND: i64 = 1000000000
+
+/// A point in time, and the time zone it is written in.
+@derive(Copy, Eq, Show)
+pub struct Instant {
+    /// Seconds since 1970 began.
+    pub second: i64
+    pub nanos: i64
+    /// How many seconds the zone is ahead of UTC.
+    pub offset: i64 = 0
+}
+
+/// A point in time as a calendar and clock show it.
+@derive(Copy)
+pub struct Civil {
+    pub year: i64
+    /// From 1, as is `day`.
+    pub month: i64
+    pub day: i64
+    pub hour: i64
+    pub minute: i64
+    pub second: i64
+    /// From 0 for Sunday.
+    pub weekday: i64
+    /// From 0.
+    pub year_day: i64
+}
+
+/// Why a name is not that of a time zone.
+pub struct Unknown { pub message: str }
+
+/// Counts the days from 1970 to a date.
+priv fn day_number(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let m = if month <= 2 { month + 9 } else { month - 3 }
+    let era = y.div_floor(400)
+    let of_era = y - era * 400
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + (m * 153 + 2) / 5 + day - 719469
+}
+
+priv fn is_leap(year: i64) -> bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
+
+priv fn days_in(year: i64, month: i64) -> i64 {
+    match month {
+        2 => if is_leap(year) { 29i64 } else { 28i64 }
+        4 | 6 | 9 | 11 => 30
+        _ => 31
+    }
+}
+
+/// The days from the first one Go can represent to 1970.
+const DAYS_BEFORE: i64 = 106751991073400
+
+/// Reads the calendar and clock of a zone `offset` seconds ahead of UTC. As in Go,
+/// times before the first day it represents wrap around to the last ones.
+pub fn civil(second: i64, offset: i64) -> Civil {
+    let since = second.cast_unsigned().wrapping_add(offset.cast_unsigned()).wrapping_add(DAYS_BEFORE.to_u64() * 86400)
+    let days = (since / 86400).to_i64() - DAYS_BEFORE
+    let rest = (since % 86400).to_i64()
+    let shifted = days + 719468
+    let era = shifted.div_floor(146097)
+    let of_era = shifted - era * 146097
+    let years = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * years + years / 4 - years / 100)
+    let shifted_month = (5 * of_year + 2) / 153
+    let day = of_year - (153 * shifted_month + 2) / 5 + 1
+    let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 }
+    let year = years + era * 400 + (if month <= 2 { 1i64 } else { 0i64 })
+    let weekday = (days + 4) - (days + 4).div_floor(7) * 7
+    Civil {
+        year, month, day, hour: rest / 3600, minute: rest % 3600 / 60, second: rest % 60, weekday
+        year_day: days - day_number(year, 1, 1)
+    }
+}
+
+priv fn pad(n: i64, width: u64) -> str {
+    let digits = "${n.abs()}"
+    while digits.len() < width { digits = "0$digits" }
+    if n < 0 { "-$digits" } else { digits }
+}
+
+/// Writes nanoseconds after a point, without the zeros at the end.
+priv fn fraction(nanos: i64) -> str {
+    if nanos == 0 { return "" }
+    let digits = pad(nanos, 9)
+    while digits.ends_with("0") { digits = digits[0..digits.len() - 1].clone() }
+    ".$digits"
+}
+
+priv fn zone(offset: i64, colon: str) -> str {
+    let minutes = offset / 60
+    let sign = if minutes < 0 { "-" } else { "+" }
+    "$sign${pad(minutes.abs() / 60, 2)}$colon${pad(minutes.abs() % 60, 2)}"
+}
+
+/// Writes a time as RFC 3339 does.
+pub fn Instant.format(t: Instant) -> str {
+    let c = civil(t.second, t.offset)
+    let end = if t.offset == 0 { "Z" } else { zone(t.offset, ":") }
+    "${pad(c.year, 4)}-${pad(c.month, 2)}-${pad(c.day, 2)}T${pad(c.hour, 2)}:${pad(c.minute, 2)}:${pad(c.second, 2)}${fraction(t.nanos)}$end"
+}
+
+/// Writes a time as Go prints one.
+pub fn Instant.show(t: Instant) -> str {
+    let c = civil(t.second, t.offset)
+    let end = if t.offset == 0 { "+0000 UTC" } else { "${zone(t.offset, "")} ${zone(t.offset, "")}" }
+    "${pad(c.year, 4)}-${pad(c.month, 2)}-${pad(c.day, 2)} ${pad(c.hour, 2)}:${pad(c.minute, 2)}:${pad(c.second, 2)}${fraction(t.nanos)} $end"
+}
+
+pub fn Instant.compare(a: Instant, b: Instant) -> i64 {
+    // Go counts from year 1, so the last seconds that can be counted from 1970
+    // wrap around.
+    let x = a.second.wrapping_sub(MIN_SECOND)
+    let y = b.second.wrapping_sub(MIN_SECOND)
+    if x != y { return if x < y { -1 } else { 1 } }
+    if a.nanos == b.nanos { 0 } else if a.nanos < b.nanos { -1 } else { 1 }
+}
+
+/// Reads the two digits at `at` if they make a number of at most `most`.
+priv fn two(s: [u8], at: u64, most: i64) -> Option<i64> {
+    let a = s[at]
+    let b = s[at + 1]
+    if a < '0' || a > '9' || b < '0' || b > '9' { return .None }
+    let n = (a - '0').to_i64() * 10 + (b - '0').to_i64()
+    if n > most { .None } else { .Some(n) }
+}
+
+/// Whether text has the form of an RFC 3339 time, whose date may not exist.
+pub fn is_well_formed(text: str) -> bool {
+    let s = std.bytes.of_str(text)
+    if s.len() < 20 { return false }
+    if two(s, 0, 99).is_none() || two(s, 2, 99).is_none() || s[4] != '-' || s[7] != '-' { return false }
+    let month = two(s, 5, 12) ?? 0
+    let day = two(s, 8, 31) ?? 0
+    if month == 0 || day == 0 || (s[10] | 32) != 't' { return false }
+    if two(s, 11, 23).is_none() || s[13] != ':' || two(s, 14, 59).is_none() || s[16] != ':' || two(s, 17, 60).is_none() {
+        return false
+    }
+    let at = 19u64
+    if s[at] == '.' {
+        at += 1
+        let start = at
+        while at < s.len() && s[at] >= '0' && s[at] <= '9' { at += 1 }
+        if at == start { return false }
+    }
+    let rest = s.len() - at
+    if rest == 1 { return (s[at] | 32) == 'z' }
+    rest == 6 && (s[at] == '+' || s[at] == '-') && two(s, at + 1, 23).is_some() && s[at + 3] == ':' && two(s, at + 4, 59).is_some()
+}
+
+/// Reads a well-formed time, unless it does not exist.
+pub fn parse(text: str) -> Option<Instant> {
+    let s = std.bytes.of_str(text)
+    let year = two(s, 0, 99)? * 100 + two(s, 2, 99)?
+    let month = two(s, 5, 12)?
+    let day = two(s, 8, 31)?
+    let second = two(s, 17, 59)?
+    if s[10] != 'T' || day > days_in(year, month) { return .None }
+    let at = 19u64
+    let nanos = 0i64
+    if s[at] == '.' {
+        at += 1
+        let unit = 100000000i64
+        while s[at] >= '0' && s[at] <= '9' {
+            nanos += (s[at] - '0').to_i64() * unit
+            unit /= 10
+            at += 1
+        }
+    }
+    let offset = 0i64
+    if s.len() - at == 6 {
+        offset = two(s, at + 1, 23)? * 3600 + two(s, at + 4, 59)? * 60
+        if s[at] == '-' { offset = -offset }
+    } else if s[at] != 'Z' {
+        return .None
+    }
+    let clock = two(s, 11, 23)? * 3600 + two(s, 14, 59)? * 60 + second
+    .Some(Instant { second: day_number(year, month, day) * 86400 + clock - offset, nanos, offset })
+}
+
+/// Adds nanoseconds to a time: `.None` if the seconds cannot be counted. The time
+/// may be out of the range of years 1 to 9999.
+pub fn Instant.add(t: Instant, nanos: i64) -> Option<Instant> {
+    let total = t.nanos + nanos % SECOND
+    let carry = total.div_floor(SECOND)
+    let second = try { t.second.checked_add(nanos / SECOND)?.checked_add(carry)? } catch { _ => return .None }
+    .Some(Instant { second, nanos: total - carry * SECOND, offset: t.offset })
+}
+
+pub fn Instant.is_in_range(t: Instant) -> bool { t.second >= MIN_SECOND && t.second <= MAX_SECOND }
+
+/// The nanoseconds from `b` to `a`, if there are not too many to count.
+pub fn Instant.since(a: Instant, b: Instant) -> Option<i64> {
+    .Some(try { a.second.checked_sub(b.second)?.checked_mul(SECOND)?.checked_add(a.nanos - b.nanos)? } catch { _ => return .None })
+}
+
+/// Reads a duration such as `1h30m` as nanoseconds.
+pub fn parse_duration(text: str) -> Option<i64> {
+    let s = std.bytes.of_str(text)
+    let negative = !s.is_empty() && s[0] == '-'
+    let at = if negative || !s.is_empty() && s[0] == '+' { 1u64 } else { 0u64 }
+    if text[at..text.len()] == "0" { return .Some(0) }
+    if at == s.len() { return .None }
+    let most = 9223372036854775808u64
+    let total = 0u64
+    while at < s.len() {
+        let start = at
+        let whole = 0u64
+        while at < s.len() && s[at] >= '0' && s[at] <= '9' {
+            let d = (s[at] - '0').to_u64()
+            if whole > most / 10 { return .None }
+            whole = whole * 10 + d
+            if whole > most { return .None }
+            at += 1
+        }
+        let digits = at - start
+        let part = 0u64
+        let scale = 1.0f64
+        if at < s.len() && s[at] == '.' {
+            at += 1
+            let full = false
+            while at < s.len() && s[at] >= '0' && s[at] <= '9' {
+                let d = (s[at] - '0').to_u64()
+                if !full {
+                    if part > (most - 1) / 10 || part * 10 + d > most { full = true } else {
+                        part = part * 10 + d
+                        scale *= 10.0
+                    }
+                }
+                digits += 1
+                at += 1
+            }
+        }
+        if digits == 0 { return .None }
+        let from = at
+        while at < s.len() && s[at] != '.' && (s[at] < '0' || s[at] > '9') { at += 1 }
+        let unit: u64 = match text[from..at] {
+            "ns" => 1
+            "us" | "µs" | "μs" => 1000
+            "ms" => 1000000
+            "s" => 1000000000
+            "m" => 60000000000
+            "h" => 3600000000000
+            _ => return .None
+        }
+        if whole > most / unit { return .None }
+        whole *= unit
+        if part > 0 {
+            whole += (part.to_f64() * (unit.to_f64() / scale)).to_u64()
+            if whole > most { return .None }
+        }
+        total += whole
+        if total > most { return .None }
+    }
+    if negative { return .Some(if total == most { cel.number.MIN_INT } else { -total.to_i64() }) }
+    if total == most { .None } else { .Some(total.to_i64()) }
+}
+
+/// How many times `unit` nanoseconds a duration is.
+pub fn in_units(nanos: i64, unit: i64) -> f64 { (nanos / unit).to_f64() + (nanos % unit).to_f64() / unit.to_f64() }
+
+/// Writes a duration in seconds, as in `1.5s`.
+pub fn format_seconds(nanos: i64) -> str { "${cel.number.format_plain(in_units(nanos, SECOND))}s" }
+
+/// Writes a duration as Go prints one, as in `1m1.5s`.
+pub fn show_duration(nanos: i64) -> str {
+    if nanos == 0 { return "0s" }
+    if nanos == cel.number.MIN_INT { return "-2562047h47m16.854775808s" }
+    let size = nanos.abs()
+    let sign = if nanos < 0 { "-" } else { "" }
+    if size < 1000 { return "$sign${size}ns" }
+    if size < 1000000 { return "$sign${decimal(size, 1000)}µs" }
+    if size < SECOND { return "$sign${decimal(size, 1000000)}ms" }
+    let seconds = size / SECOND
+    let out = "${decimal(size % (60 * SECOND), SECOND)}s"
+    if seconds >= 60 { out = "${seconds / 60 % 60}m$out" }
+    if seconds >= 3600 { out = "${seconds / 3600}h$out" }
+    "$sign$out"
+}
+
+/// Writes how many times `unit`, a power of ten, `n` is.
+priv fn decimal(n: i64, unit: i64) -> str { "${n / unit}${fraction(n % unit * (SECOND / unit))}" }
+
+/// Finds how far ahead of UTC a zone is at a time. The zone is a name such as
+/// `America/New_York`, or an offset such as `-05:00`.
+pub fn zone_offset(name: str, second: i64) -> i64 needs { std.sys.Fs, std.sys.Env } fails { Unknown } {
+    if (try name.find(":")).ok() is .Some(colon) {
+        let hours = whole_number(name[0..colon])?
+        let minutes = whole_number(name[colon + 1..name.len()])?
+        if hours < -23 || hours > 23 {
+            fail Unknown { message: "timezone offset hours out of range [-23, 23]: $name" }
+        }
+        if minutes < 0 || minutes > 59 {
+            fail Unknown { message: "timezone offset minutes out of range [0, 59]: $name" }
+        }
+        return (if name.starts_with("-") { hours * 60 - minutes } else { hours * 60 + minutes }) * 60
+    }
+    if name.is_empty() || name == "UTC" { return 0 }
+    if name == "Local" { return local_offset(second) }
+    if name.starts_with("/") || name.starts_with("\\") { fail Unknown { message: "time: invalid location name" } }
+    for part in name.split("/") {
+        for piece in part.split("\\") {
+            if piece == ".." { fail Unknown { message: "time: invalid location name" } }
+        }
+    }
+    if std.sys.Env.var("ZONEINFO") is .Some(dir) && !dir.is_empty() {
+        if (try read_zone("$dir/$name", second)).ok() is .Some(offset) { return offset }
+    }
+    let first = ""
+    for dir in ["/usr/share/zoneinfo", "/usr/share/lib/zoneinfo", "/usr/lib/locale/TZ", "/etc/zoneinfo"] {
+        let offset = read_zone("$dir/$name", second) catch {
+            Unknown { message } => {
+                if first.is_empty() { first = message }
+                continue
+            }
+        }
+        return offset
+    }
+    fail Unknown { message: if first.is_empty() { "unknown time zone $name" } else { first } }
+}
+
+priv fn local_offset(second: i64) -> i64 needs { std.sys.Fs, std.sys.Env } {
+    let path = "/etc/localtime"
+    if std.sys.Env.var("TZ") is .Some(set) {
+        let name = if set.starts_with(":") { set[1..set.len()].clone() } else { set }
+        if name.is_empty() || name == "Local" { return 0 }
+        path = if name.starts_with("/") { name } else { "/usr/share/zoneinfo/$name" }
+    }
+    read_zone(path, second) ?? 0
+}
+
+/// Looks a time up in a compiled zone file. The message is empty if there is
+/// no such file.
+priv fn read_zone(path: str, second: i64) -> i64 needs { std.sys.Fs } fails { Unknown } {
+    if path.contains("\0") { fail Unknown { message: "invalid argument" } }
+    let raw = std.sys.Fs.read_regular_bounded(path, time.MAX_TZIF_BYTES) catch {
+        std.sys.IoError { kind, .. } => fail Unknown { message: describe(kind, path) }
+    }
+    let parsed = time.TimeZone.parse(raw.view_of()) catch {
+        _ => fail Unknown { message: "malformed time zone information" }
+    }
+    parsed.offset_at(second).offset_secs.to_i64()
+}
+
+priv fn describe(kind: std.sys.IoKind, path: str) -> str needs { std.sys.Fs } {
+    if kind is .NotFound { return "" }
+    if kind is .NotDir { return "not a directory" }
+    if kind is .Denied { return "permission denied" }
+    let is_dir = (try std.sys.Fs.stat(path)).ok() is .Some(st) && st.kind is .Dir
+    if is_dir { "is a directory" } else { "malformed time zone information" }
+}
+
+/// Reads a whole number, failing with the words of Go's `strconv.Atoi`.
+priv fn whole_number(text: str) -> i64 fails { Unknown } {
+    if cel.number.parse_int(text) is .Some(n) { return n }
+    let digits = if text.starts_with("+") || text.starts_with("-") { text[1..text.len()].clone() } else { text.clone() }
+    let plain = !digits.is_empty()
+    for x in std.bytes.of_str(digits) { plain = plain && x >= '0' && x <= '9' }
+    let why = if plain { "value out of range" } else { "invalid syntax" }
+    fail Unknown { message: "strconv.Atoi: parsing ${cel.quote.quote(text)}: $why" }
+}
+
+test "times" {
+    let round: [str; 5] = [
+        "2024-02-29T23:59:59.123456789Z", "0001-01-01T00:00:00Z", "1969-12-31T23:59:59.5-05:30", "9999-12-31T23:59:59Z"
+        "2000-03-01T00:00:00+14:00"
+    ]
+    for text in round {
+        assert is_well_formed(text)
+        assert (parse(text) ?? Instant { second: 0, nanos: 0 }).format() == text
+    }
+    for text in ["2023-02-29T00:00:00Z", "2023-01-01t00:00:00Z", "2023-01-01T00:00:60Z", "2023-01-01T00:00:00z"] {
+        assert is_well_formed(text)
+        assert parse(text).is_none()
+    }
+    for text in ["2023-13-01T00:00:00Z", "2023-01-01T00:00:00", "2023-01-01T00:00:00.Z", "2023-01-01 00:00:00Z"] {
+        assert !is_well_formed(text)
+    }
+    let c = civil(951782400, 0)
+    assert c.year == 2000 && c.month == 2 && c.day == 29 && c.weekday == 2 && c.year_day == 59
+}
+
+test "durations" {
+    let cases: [(str, i64, str); 6] = [
+        ("1h30m", 5400000000000, "1h30m0s"), ("-1.5s", -1500000000, "-1.5s"), ("1.5us", 1500, "1.5µs"), ("0", 0, "0s")
+        ("-9223372036854775808ns", cel.number.MIN_INT, "-2562047h47m16.854775808s"), (".5ms", 500000, "500µs")
+    ]
+    for (text, nanos, shown) in cases {
+        assert parse_duration(text) == .Some(nanos)
+        assert show_duration(nanos) == shown
+    }
+    for text in ["", "1", "s", "1x", "9223372036854775808ns", ".s", "+"] { assert parse_duration(text).is_none() }
+}

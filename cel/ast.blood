@@ -1,0 +1,198 @@
+namespace cel.ast
+
+/// Operators, under the names CEL calls them by as functions.
+pub const CONDITIONAL: str = "_?_:_"
+pub const LOGICAL_AND: str = "_&&_"
+pub const LOGICAL_OR: str = "_||_"
+pub const LOGICAL_NOT: str = "!_"
+pub const EQUALS: str = "_==_"
+pub const NOT_EQUALS: str = "_!=_"
+pub const LESS: str = "_<_"
+pub const LESS_EQUALS: str = "_<=_"
+pub const GREATER: str = "_>_"
+pub const GREATER_EQUALS: str = "_>=_"
+pub const ADD: str = "_+_"
+pub const SUBTRACT: str = "_-_"
+pub const MULTIPLY: str = "_*_"
+pub const DIVIDE: str = "_/_"
+pub const MODULO: str = "_%_"
+pub const NEGATE: str = "-_"
+pub const INDEX: str = "_[_]"
+pub const OPT_INDEX: str = "_[?_]"
+pub const OPT_SELECT: str = "_?._"
+pub const NOT_STRICTLY_FALSE: str = "@not_strictly_false"
+pub const IN: str = "@in"
+
+pub enum Constant {
+    Null
+    Bool { value: bool }
+    Int { value: i64 }
+    Uint { value: u64 }
+    Double { value: f64 }
+    Text { value: str }
+    Bytes { value: Vec<u8> }
+}
+
+/// A key and value of a map literal, or a field and value of a message.
+pub struct MapEntry {
+    pub id: i64
+    pub key: u64
+    pub value: u64
+    pub optional: bool
+}
+
+pub struct Field {
+    pub id: i64
+    pub name: str
+    pub value: u64
+    pub optional: bool
+}
+
+/// What an expression is. Expressions refer to one another by index into
+/// [Ast.exprs].
+pub enum Kind {
+    Unspecified
+    Literal { value: Constant }
+    Ident { name: str }
+    /// `test_only` marks the expansion of `has(operand.field)`.
+    Select { operand: u64, field: str, test_only: bool }
+    Call { target: Option<u64>, function: str, args: Vec<u64> }
+    /// `optional` holds the positions of the elements written `?e`.
+    List { elements: Vec<u64>, optional: Vec<u64> }
+    MapLiteral { entries: Vec<MapEntry> }
+    Struct { type_name: str, fields: Vec<Field> }
+    Fold { fold: Fold }
+}
+
+/// A comprehension, which every looping macro expands to.
+pub struct Fold {
+    pub range: u64
+    pub var: str
+    /// The second loop variable, or empty.
+    pub var2: str
+    pub accu: str
+    pub init: u64
+    pub condition: u64
+    pub step: u64
+    pub result: u64
+}
+
+pub struct Expr {
+    pub id: i64
+    pub kind: Kind
+}
+
+/// A half-open range of code points. `stop` can run past the text it measures,
+/// since it counts the bytes of a token.
+@derive(Copy, Eq, Show)
+pub struct Range {
+    pub start: i64
+    pub stop: i64
+}
+
+pub struct Ast {
+    pub exprs: Vec<Expr>
+    pub root: u64
+    /// Where each expression id is written.
+    pub ranges: Map<i64, Range>
+    /// The call each expanded macro was written as.
+    pub macro_calls: Map<i64, u64>
+}
+
+pub fn Ast.new() -> Ast { Ast { exprs: [], root: 0, ranges: Map.new(), macro_calls: Map.new() } }
+
+pub fn Ast.add(mut a: Ast, id: i64, move kind: Kind) -> u64 {
+    a.exprs.push(Expr { id, kind })
+    a.exprs.len() - 1
+}
+
+/// A position as CEL reports it: lines from 1, columns in code points from 0.
+@derive(Copy, Eq, Show)
+pub struct Location {
+    pub line: i64
+    pub column: i64
+}
+
+pub const NOWHERE: Location = Location { line: -1, column: -1 }
+
+pub struct Issue {
+    /// The expression at fault, or 0.
+    pub id: i64
+    pub at: Location
+    pub message: str
+}
+
+const MAX_ISSUES: u64 = 100
+
+/// The problems found in an expression, of which the first 100 are kept.
+pub struct Issues {
+    pub list: Vec<Issue> = []
+    pub count: u64 = 0
+}
+
+pub fn Issues.add(mut s: Issues, id: i64, at: Location, move message: str) {
+    s.count += 1
+    if s.count <= MAX_ISSUES { s.list.push(Issue { id, at, message }) }
+}
+
+/// The line and column of a code point offset, given the offset each line after
+/// the first starts at.
+pub fn locate(line_starts: Vec<u64>, offset: i64) -> Location {
+    let at = Location { line: 1, column: offset }
+    for start in line_starts {
+        if start.to_i64() > offset { break }
+        at.line += 1
+        at.column = offset - start.to_i64()
+    }
+    at
+}
+
+/// Orders issues by position, keeping those at the same one as they were found.
+pub fn Issues.sort(mut s: Issues) { s.list.sort_by_key(|i| (i.at.line, i.at.column)) }
+
+/// The expressions an expression directly consists of, in the order they are
+/// written.
+pub fn parts(a: Ast, e: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    match a.exprs[e].kind {
+        .Unspecified | .Literal(_) | .Ident(_) => {}
+        .Select { operand, .. } => out.push(operand)
+        .Call { target, args, .. } => {
+            if target is .Some(t) { out.push(t) }
+            out.append_copy(args)
+        }
+        .List { elements, .. } => out.append_copy(elements)
+        .MapLiteral(entries) => {
+            for m in entries {
+                out.push(m.key)
+                out.push(m.value)
+            }
+        }
+        .Struct { fields, .. } => {
+            for f in fields { out.push(f.value) }
+        }
+        .Fold(f) => {
+            for part in [f.range, f.init, f.condition, f.step, f.result] { out.push(part) }
+        }
+    }
+    out
+}
+
+/// How many expressions there are, counting those written in calls of macros.
+pub fn count(ast: Ast) -> i64 {
+    let ids: Set<i64> = Set.new()
+    collect(ast, ast.root, mut ids)
+    for call in ast.macro_calls.values() { collect(ast, call, mut ids) }
+    ids.len().to_i64()
+}
+
+priv fn collect(ast: Ast, e: u64, mut ids: Set<i64>) {
+    ids.insert(ast.exprs[e].id)
+    if ast.exprs[e].kind is .MapLiteral(entries) {
+        for m in entries { ids.insert(m.id) }
+    }
+    if ast.exprs[e].kind is .Struct { fields, .. } {
+        for f in fields { ids.insert(f.id) }
+    }
+    for part in parts(ast, e) { collect(ast, part, mut ids) }
+}

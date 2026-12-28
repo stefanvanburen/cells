@@ -1,0 +1,348 @@
+namespace cells
+
+@derive(Copy, Eq)
+pub enum ProposalKind {
+    Method
+    Function
+    Field
+    Variable
+    Keyword
+}
+
+/// Something that could be written at the cursor.
+pub struct Proposal {
+    pub label: str
+    pub kind: ProposalKind
+    pub detail: str = ""
+    /// What to show right after the label, and apart from it, by clients that
+    /// can, in place of the detail.
+    pub after_label: str = ""
+    pub apart: str = ""
+    pub doc: str = ""
+    /// Whether it takes arguments, to be written in parentheses after it.
+    pub is_called: bool = false
+}
+
+/// A stretch of text and the tokens in it, comments aside.
+priv struct Piece {
+    text: str
+    tokens: Vec<Token>
+}
+
+/// Stands for the operand at the cursor if nothing of it is there yet.
+priv const PLACEHOLDER: str = "cells_completion_placeholder"
+
+/// The tokens of a text, unless the text ends in a comment or a string that is
+/// still open, where there is nothing to complete.
+priv fn Piece.read(text: str) -> Option<Piece> {
+    let t = Tokens.new(text)
+    let end: u64 = 0
+    if !t.list.is_empty() {
+        let last = t.list[t.list.len() - 1]
+        if last.kind == cel.lex.COMMENT && last.end == text.len() { return .None }
+        end = last.end
+    }
+    if !text[end..text.len()].trim().is_empty() { return .None }
+    .Some(Piece { text: text.clone(), tokens: significant(t) })
+}
+
+priv fn significant(t: Tokens) -> Vec<Token> {
+    let out: Vec<Token> = []
+    for x in t.list {
+        if x.kind != cel.lex.COMMENT { out.push(x) }
+    }
+    out
+}
+
+/// The kind of the token `back` places from the end, or 0 if there is none.
+priv fn Piece.kind_from_end(x: Piece, back: u64) -> i64 {
+    let n = x.tokens.len()
+    if back < n { x.tokens[n - 1 - back].kind } else { 0 }
+}
+
+/// Whether the text ends in a name, which may be but the start of one.
+priv fn Piece.ends_in_name(x: Piece) -> bool {
+    x.kind_from_end(0) == cel.lex.IDENTIFIER && x.tokens[x.tokens.len() - 1].end == x.text.len()
+}
+
+/// Whether the text ends in an operand that is complete, after which only an
+/// operator can come.
+priv fn Piece.ends_in_operand(x: Piece) -> bool {
+    let k = x.kind_from_end(0)
+    if k == cel.lex.IDENTIFIER || (k >= cel.lex.CEL_TRUE && k <= cel.lex.NUL) { return x.tokens[x.tokens.len() - 1].end < x.text.len() }
+    is_closing(k) || k == cel.lex.ESC_IDENTIFIER || (k >= cel.lex.NUM_FLOAT && k <= cel.lex.BYTES)
+}
+
+/// The text up to the end of the first `n` tokens.
+priv fn Piece.first(x: Piece, n: u64) -> Piece {
+    Piece { text: x.text[0..x.tokens[n - 1].end].clone(), tokens: x.tokens[0..n].to_vec() }
+}
+
+/// The brackets that are not closed, outermost first.
+priv fn Piece.open_brackets(x: Piece) -> Vec<u64> {
+    let open: Vec<u64> = []
+    for i in 0..x.tokens.len() {
+        if is_opening(x.tokens[i].kind) { open.push(i) }
+        if is_closing(x.tokens[i].kind) { let _ = open.try_pop() }
+    }
+    open
+}
+
+/// The first token of the names, literals, dots and whole brackets that lead up
+/// to a token without anything else between them, such as an operator.
+priv fn Piece.chain_start(x: Piece, end: u64) -> u64 {
+    let first = end
+    while first > 0 {
+        let k = x.tokens[first - 1].kind
+        if is_closing(k) {
+            let depth: u64 = 0
+            let i = first
+            let opener: Option<u64> = .None
+            while i > 0 && opener.is_none() {
+                i -= 1
+                if is_closing(x.tokens[i].kind) { depth += 1 }
+                if is_opening(x.tokens[i].kind) {
+                    depth -= 1
+                    if depth == 0 { opener = .Some(i) }
+                }
+            }
+            first = opener ?? return first
+        } else if is_name_kind(k) || is_literal(k) || k == cel.lex.DOT {
+            first -= 1
+        } else if k == cel.lex.QUESTIONMARK && first >= 2 && x.tokens[first - 2].kind == cel.lex.DOT {
+            // That of an optional selection.
+            first -= 1
+        } else {
+            return first
+        }
+    }
+    first
+}
+
+/// The text from a token on.
+priv fn Piece.rest(x: Piece, from: u64) -> Piece {
+    if from >= x.tokens.len() { return Piece { text: "", tokens: [] } }
+    let base = x.tokens[from].start
+    let tokens: Vec<Token> = []
+    for t in x.tokens[from..x.tokens.len()] { tokens.push(Token { kind: t.kind, start: t.start - base, end: t.end - base }) }
+    Piece { text: x.text[base..x.text.len()].clone(), tokens }
+}
+
+/// The part that matters to the cursor: from the start of the call chain with the
+/// outermost open bracket, or everything if none is open. What is around it could
+/// only add errors.
+///
+/// Each chain with an open bracket inside that one becomes the argument of `dyn`,
+/// since its type once closed might not be what the finished one would have.
+priv fn Piece.region(x: Piece) -> Piece {
+    let open = x.open_brackets()
+    if open.is_empty() { return x.clone() }
+    let outer = x.chain_start(open[0])
+    if open.len() == 1 { return x.rest(outer) }
+    let text = x.text.clone()
+    let i = open.len()
+    while i > 1 {
+        i -= 1
+        let start = x.tokens[x.chain_start(open[i])].start
+        text = "${text[0..start]}dyn(${text[start..text.len()]}"
+    }
+    Piece { tokens: significant(Tokens.new(text)), text }.rest(outer)
+}
+
+/// Ways to make a text that has the open brackets of this piece whole: to close
+/// them, and to end a conditional before that.
+priv fn Piece.wholes(x: Piece, text: str, otherwise: str) -> [str; 2] {
+    let closing = ""
+    let open = x.open_brackets()
+    while open.try_pop() is .Some(i) {
+        let k = x.tokens[i].kind
+        closing.push(if k == cel.lex.LPAREN { ")" } else if k == cel.lex.LBRACKET { "]" } else { "}" })
+    }
+    ["$text$closing", "$text : $otherwise$closing"]
+}
+
+/// The names that macros bind at the end of a piece, in order, and the macro that
+/// binds each.
+priv fn bound_names(mut p: cel.syntax.Parser, env: cel.env.Env, before: Piece) -> Vec<(str, str)> {
+    let x = before.region()
+    let text = if x.ends_in_name() { x.text.clone() } else { "${x.text}$PLACEHOLDER" }
+    let out: Vec<(str, str)> = []
+    for whole in x.wholes(text, PLACEHOLDER) {
+        let parsed = cel.parse.parse(mut p, env.parsing, whole)
+        if parsed.issues.count > 0 { continue }
+        let a = parsed.ast
+        let t = Tokens.new(whole)
+        let s = Scopes.of(a)
+        let here: u64 = 0
+        for (e, scope) in s.idents {
+            if t.written(a, a.exprs[e].id) is .Some((_, end)) && end == text.len() { here = scope }
+        }
+        for (name, id) in s.names(here) {
+            // Expansion makes names of its own, which nobody declared.
+            let e = find_expr(a, a.root, id) ?? continue
+            let call = macro_call_of(a, id) ?? continue
+            if declarations(a, e).any({ x => ident_name(a, x) == .Some(name.clone()) }) { out.push((name.clone(), call.function.clone())) }
+        }
+        break
+    }
+    out.sort_by_key(|x| x.0.clone())
+    out
+}
+
+/// The type of what the dot after a piece selects from, if it can be told. It is
+/// checked as the argument of `dyn`, with a member selected from that, so that it
+/// fits wherever the finished member would.
+priv fn receiver_type(mut p: cel.syntax.Parser, env: cel.env.Env, before: Piece) -> Option<cel.types.Type> {
+    if before.tokens.is_empty() { return .None }
+    let x = before.region()
+    let first = x.chain_start(x.tokens.len())
+    if first == x.tokens.len() { return .None }
+    if x.open_brackets().is_empty() {
+        x = x.rest(first)
+        first = 0
+    }
+    let start = x.tokens[first].start
+    let wrapper = (x.text[0..start].char_count() + 3).to_i64()
+    for whole in x.wholes("${x.text[0..start]}dyn(${x.text[start..x.text.len()]}).$PLACEHOLDER", "dyn(0)") {
+        let c = compile(mut p, env, whole) ?? continue
+        let found: Option<cel.types.Type> = .None
+        each_expr(c.ast, c.ast.root) { e =>
+            let at = c.ast.ranges.lookup(c.ast.exprs[e].id) ?? cel.ast.Range { start: -1, stop: -1 }
+            if at.start == wrapper && call_of(c.ast, e) is .Some(call) && call.args.len() == 1 {
+                found = .Some(c.types.lookup(c.ast.exprs[call.args[0]].id) ?? cel.types.Type.of(.Dyn))
+            }
+        }
+        return found
+    }
+    .None
+}
+
+/// The type an operator at the end of a piece expects after it, if there is only
+/// one. It is checked with `dyn(0)` for the operand, whose left hand side is then
+/// what precedence makes it.
+priv fn operand_type(mut p: cel.syntax.Parser, env: cel.env.Env, before: Piece) -> Option<cel.types.Type> {
+    let n = before.tokens.len()
+    if before.ends_in_name() { n -= 1 }
+    if n == 0 { return .None }
+    let k = before.tokens[n - 1].kind
+    if !((k >= cel.lex.EQUALS && k <= cel.lex.LOGICAL_OR) || k == cel.lex.MINUS || (k >= cel.lex.PLUS && k <= cel.lex.PERCENT)) { return .None }
+    let x = before.first(n).region()
+    let placeholder = (x.text.char_count() + 4).to_i64()
+    for whole in x.wholes("${x.text} dyn(0)", "dyn(0)") {
+        let c = compile(mut p, env, whole) ?? continue
+        let found: Option<cel.types.Type> = .None
+        each_expr(c.ast, c.ast.root) { e =>
+            if call_of(c.ast, e) is .Some(call) && call.args.len() == 2 {
+                let right = c.ast.ranges.lookup(c.ast.exprs[call.args[1]].id) ?? cel.ast.Range { start: -1, stop: -1 }
+                if right.start == placeholder {
+                    found = right_type(env, call.function, c.types.lookup(c.ast.exprs[call.args[0]].id) ?? cel.types.Type.of(.Dyn))
+                }
+            }
+        }
+        return found
+    }
+    .None
+}
+
+/// The one type a binary operator takes after an operand of a type, if it does
+/// not take several.
+priv fn right_type(env: cel.env.Env, function: str, left: cel.types.Type) -> Option<cel.types.Type> {
+    let f = env.functions.lookup(function)?
+    let found: Option<cel.types.Type> = .None
+    for o in f.overloads {
+        if o.args.len() != 2 || (!o.args[0].accepts(left) && !left.accepts(o.args[0])) { continue }
+        let right = if o.args[1].kind == .Param { left.clone() } else { o.args[1].clone() }
+        if found is .Some(t) && t.show() != right.show() { return .None }
+        found = .Some(right)
+    }
+    found
+}
+
+priv fn fits(expected: Option<cel.types.Type>, t: cel.types.Type) -> bool { if expected is .Some(e) { e.accepts(t) } else { true } }
+
+/// Offers a function by those of its overloads that suit, unless there are none.
+priv fn offer_function(mut out: Vec<Proposal>, f: cel.decls.Function, suitable: Vec<cel.decls.Overload>, kind: ProposalKind) {
+    if suitable.is_empty() || operator_text(f.name).is_some() || f.name.starts_with("@") || f.name.starts_with("_") { return }
+    let o = suitable[0]
+    let args: Vec<str> = []
+    for a in o.args { args.push(a.show()) }
+    let on = ""
+    if o.member && !args.is_empty() {
+        on = args[0].clone()
+        args = args[1..args.len()].to_vec()
+    }
+    let more = if suitable.len() > 1 { ", +${suitable.len() - 1} more" } else { "" }
+    let after = "(${join(args)}) -> ${o.result.show()}$more"
+    let detail = if on.is_empty() { "${f.name}$after" } else { "$on.${f.name}$after" }
+    out.push(Proposal { label: f.name.clone(), kind, detail, after_label: after, apart: on, doc: f.doc.clone(), is_called: true })
+}
+
+/// The fields of a message and the functions that can be called on a type, or all
+/// that can be called on anything if the type is not known.
+priv fn members(e: Environment, on: Option<cel.types.Type>) -> Vec<Proposal> {
+    let out: Vec<Proposal> = []
+    if on is .Some(t) && t.kind == .Message {
+        for name in e.env.field_names(t.name) {
+            let type = if e.env.field_type(t.name, name) is .Some((found, _)) { found.show() } else { "" }
+            out.push(Proposal { label: name.clone(), kind: .Field, detail: type.clone(), apart: type, doc: e.field_doc(on, name) })
+        }
+    }
+    let names = e.env.functions.keys()
+    names.sort()
+    for name in names {
+        let f = e.env.functions.lookup(name) ?? continue
+        let suitable: Vec<cel.decls.Overload> = []
+        for o in f.overloads {
+            let is_suitable = if on is .Some(t) && !o.args.is_empty() { o.args[0].accepts(t) } else { true }
+            if o.member && is_suitable { suitable.push(o.clone()) }
+        }
+        offer_function(mut out, f, suitable, .Method)
+    }
+    out
+}
+
+/// What can be written where an operand is due.
+priv fn operands(e: Environment, bound: Vec<(str, str)>, expected: Option<cel.types.Type>) -> Vec<Proposal> {
+    let out: Vec<Proposal> = []
+    for (name, by) in bound { out.push(Proposal { label: name.clone(), kind: .Variable, detail: "bound by $by" }) }
+    let variables = e.env.variables.clone()
+    variables.sort_by_key(|v| v.name.clone())
+    for v in variables {
+        if bound.any({ b => b.0 == v.name }) || !fits(expected, v.type) { continue }
+        out.push(Proposal { label: v.name.clone(), kind: .Variable, detail: v.type.show(), apart: v.type.show(), doc: v.doc.clone() })
+    }
+    let names = e.env.functions.keys()
+    names.sort()
+    for name in names {
+        let f = e.env.functions.lookup(name) ?? continue
+        let suitable: Vec<cel.decls.Overload> = []
+        for o in f.overloads {
+            if !o.member && fits(expected, o.result) { suitable.push(o.clone()) }
+        }
+        offer_function(mut out, f, suitable, .Function)
+    }
+    let macros: Vec<str> = []
+    for m in e.env.macros {
+        if !macros.contains(m.name) { macros.push(m.name.clone()) }
+    }
+    macros.sort()
+    for name in macros { out.push(Proposal { label: name.clone(), kind: .Function, detail: "macro", is_called: true }) }
+    for (name, kind) in [("true", cel.types.TypeKind.Bool), ("false", cel.types.TypeKind.Bool), ("null", cel.types.TypeKind.Null)] {
+        let t = cel.types.Type.of(kind)
+        if fits(expected, t) { out.push(Proposal { label: name.clone(), kind: .Keyword, detail: t.show(), apart: t.show() }) }
+    }
+    out
+}
+
+/// What can be written at a position.
+pub fn complete(mut p: cel.syntax.Parser, d: Document, e: Environment, at: Position) -> Vec<Proposal> {
+    let x = Piece.read(d.text[0..offset_of(d.text, at)].clone()) ?? return []
+    let last: u64 = if x.ends_in_name() { 1 } else { 0 }
+    if x.kind_from_end(last) == cel.lex.DOT {
+        let n = x.tokens.len() - 1 - last
+        return members(e, if n > 0 { receiver_type(mut p, e.env, x.first(n)) } else { .None })
+    }
+    if x.ends_in_operand() { return [] }
+    let expected = operand_type(mut p, e.env, x)
+    operands(e, bound_names(mut p, e.env, x), expected)
+}

@@ -1,0 +1,164 @@
+namespace cel.config
+
+/// A type as a configuration names it.
+pub struct TypeName {
+    pub name: str = ""
+    pub params: Vec<TypeName> = []
+    pub is_param: bool = false
+    is_absent: bool = false
+}
+
+/// Stands for a type that is not given.
+fn TypeName.absent() -> TypeName { TypeName { is_absent: true } }
+
+/// Why a configuration cannot be used. Each problem is on a line of its own.
+pub struct Invalid { pub message: str }
+
+fn invalid(move message: str) -> Invalid { Invalid { message } }
+
+struct TypeText {
+    bytes: Vec<u8>
+    at: u64 = 0
+}
+
+fn is_letter(x: u8) -> bool { (x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z') }
+
+fn TypeText.more(t: TypeText) -> bool { t.at < t.bytes.len() }
+
+fn TypeText.is_at(t: TypeText, x: u8) -> bool { t.at < t.bytes.len() && t.bytes[t.at] == x }
+
+fn TypeText.skip_space(mut t: TypeText) {
+    while t.is_at(' ') || t.is_at('\t') || t.is_at('\n') || t.is_at('\r') { t.at += 1 }
+}
+
+/// Shows the byte at the current position as the character of that number.
+fn TypeText.shown(t: TypeText) -> str { cel.quote.quote_char(t.bytes[t.at].to_u32()) }
+
+fn TypeText.identifier(mut t: TypeText) -> str fails { Invalid } {
+    t.skip_space()
+    if !t.more() { fail invalid("unexpected end of input") }
+    let start = t.at
+    let x = t.bytes[start]
+    if !is_letter(x) && x != '_' {
+        fail invalid("identifier is expected, but ${t.shown()} was found at position ${t.at}")
+    }
+    while t.more() && (is_letter(t.bytes[t.at]) || t.is_at('_') || (t.bytes[t.at] >= '0' && t.bytes[t.at] <= '9')) {
+        t.at += 1
+    }
+    std.text.from_utf8_lossy(t.bytes[start..t.at])
+}
+
+fn TypeText.qualified(mut t: TypeText) -> str fails { Invalid } {
+    t.skip_space()
+    let out = ""
+    while t.more() && !t.is_at('<') {
+        if t.is_at('.') {
+            out.push(".")
+            t.at += 1
+        }
+        out.push(t.identifier()?)
+        t.skip_space()
+        if t.more() && !t.is_at('.') { break }
+    }
+    if out.is_empty() { fail invalid("missing identifier at position ${t.at}") }
+    out
+}
+
+fn TypeText.type(mut t: TypeText) -> TypeName fails { Invalid } {
+    t.skip_space()
+    if t.is_at('~') {
+        t.at += 1
+        t.skip_space()
+        if !t.more() { fail invalid("unexpected end of input") }
+        let x = t.bytes[t.at]
+        if !is_letter(x) {
+            fail invalid("invalid type parameter identifier ${t.shown()} at position ${t.at}, must be a single character from A-Z")
+        }
+        t.at += 1
+        if t.more() && is_letter(t.bytes[t.at]) {
+            fail invalid("invalid type param, must have a single alphabetic character at position ${t.at}")
+        }
+        return TypeName { name: std.text.from_utf8_lossy([x]), is_param: true }
+    }
+    let name = t.qualified()?
+    let params: Vec<TypeName> = []
+    if t.is_at('<') {
+        loop {
+            t.at += 1
+            params.push(t.type()?)
+            t.skip_space()
+            if t.is_at(',') { continue }
+            if t.is_at('>') { break }
+            fail invalid("expected ',' or '>' at position ${t.at}")
+        }
+        t.at += 1
+    }
+    TypeName { name, params }
+}
+
+/// Reads a type written like `map<string, list<~T>>`.
+pub fn read_type(text: str) -> TypeName fails { Invalid } {
+    let t = TypeText { bytes: std.bytes.of_str(text) }
+    let out = t.type() catch {
+        Invalid { message } => fail invalid("failed to parse type ${cel.quote.quote(text)}: $message")
+    }
+    t.skip_space()
+    if t.more() {
+        fail invalid("unexpected character ${t.shown()} at position ${t.at} in ${cel.quote.quote(text)}")
+    }
+    out
+}
+
+pub fn TypeName.validate(t: TypeName) fails { Invalid } {
+    if t.is_absent { fail invalid("invalid type: nil") }
+    if t.name.is_empty() { fail invalid("invalid type: missing type name") }
+    let n = t.params.len()
+    if t.is_param && n > 0 { fail invalid("invalid type: param type cannot have parameters") }
+    match t.name {
+        "list" | "optional_type" if n != 1 => fail invalid("invalid type: ${t.name} expects 1 parameter, got $n")
+        "map" if n != 2 => fail invalid("invalid type: map expects 2 parameters, got $n")
+        "type" if n > 1 => fail invalid("invalid type: type expects 0 or 1 parameters, got $n")
+        "list" | "optional_type" | "map" | "type" => {
+            for p in t.params { p.validate()? }
+        }
+        _ => {}
+    }
+}
+
+/// The type a configuration's name for it means in an environment.
+pub fn TypeName.resolve(t: TypeName, env: cel.env.Env) -> cel.types.Type fails { Invalid } {
+    t.validate()?
+    let kind: cel.types.TypeKind = match t.name {
+        "dyn" => .Dyn
+        "duration" => .Duration
+        "timestamp" => .Timestamp
+        "any" => .Any
+        "null" | "null_type" => .Null
+        "bool_wrapper" => return cel.types.Type.wrapper(.Bool)
+        "bytes_wrapper" => return cel.types.Type.wrapper(.Bytes)
+        "double_wrapper" => return cel.types.Type.wrapper(.Double)
+        "int_wrapper" => return cel.types.Type.wrapper(.Int)
+        "uint_wrapper" => return cel.types.Type.wrapper(.Uint)
+        "string_wrapper" => return cel.types.Type.wrapper(.Text)
+        "list" => .List
+        "map" => .Map
+        "type" => .Type
+        "optional_type" => .Opaque
+        _ => {
+            if t.is_param { return cel.types.Type.param(t.name) }
+            let bare = if t.name.starts_with(".") { t.name[1..t.name.len()].clone() } else { t.name.clone() }
+            if env.find_type(bare) is .Some(found) {
+                if env.has_message(bare) || t.params.is_empty() { return found }
+            } else if !env.schema.enum_values.contains(t.name) {
+                fail invalid("undefined type name: ${cel.quote.quote(t.name)}")
+            }
+            .Opaque
+        }
+    }
+    let params: Vec<cel.types.Type> = []
+    let takes_params = kind == .List || kind == .Map || kind == .Type || kind == .Opaque
+    if takes_params {
+        for p in t.params { params.push(p.resolve(env)?) }
+    }
+    cel.types.Type { kind, name: if kind == .Opaque { t.name.clone() } else { "" }, params }
+}

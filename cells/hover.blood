@@ -1,0 +1,275 @@
+namespace cells
+
+/// Removes blank lines, and spaces at the ends of the others.
+priv fn tidy_doc(doc: str) -> str {
+    let out = ""
+    for line in doc.split("\n") {
+        let text = line.trim_end()
+        if text.is_empty() { continue }
+        if !out.is_empty() { out.push("\n") }
+        out.push(text)
+    }
+    out
+}
+
+priv fn link(path: str) -> str { if path.is_empty() { "" } else { "\n\n[CEL by Example](https://celbyexample.com/$path)" } }
+
+/// Where a function or operator is explained.
+priv fn function_page(name: str) -> str {
+    match name {
+        "_&&_" => "logical-operators/#and"
+        "_||_" => "logical-operators/#or"
+        "!_" => "logical-operators/#not"
+        "_==_" | "_!=_" => "comparison/#equality"
+        "_<_" | "_<=_" | "_>_" | "_>=_" => "comparison/#ordering"
+        "_+_" | "_-_" | "_*_" | "_/_" | "_%_" => "arithmetic/"
+        "@in" => "collections/#membership-and-access"
+        "_?_:_" => "ternary/"
+        "_[_]" => "lists/"
+        "size" => "strings/#size"
+        "contains" | "startsWith" | "endsWith" => "strings/#substring-search"
+        "matches" => "strings/#regular-expressions"
+        "getFullYear" | "getMonth" | "getDate" | "getDayOfMonth" | "getDayOfWeek" | "getDayOfYear" | "getHours" | "getMinutes"
+        | "getSeconds" | "getMilliseconds" => "time/#timestamp-components"
+        "int" | "uint" | "double" => "type-conversions/#numeric-conversions"
+        "string" => "type-conversions/#string-conversions"
+        "bytes" => "type-conversions/#bytes-conversions"
+        "timestamp" | "duration" => "type-conversions/#time-conversions"
+        "dyn" => "type-conversions/#dynamic-type"
+        _ => ""
+    }
+}
+
+priv fn macro_page(name: str) -> str {
+    match name {
+        "exists_one" => "exists-one/"
+        "map" => "map-macro/"
+        _ => "$name/"
+    }
+}
+
+/// Describes a function, by the overloads a call resolved to if it did, and by
+/// the type of the call unless the overloads say it.
+priv fn function_text(env: cel.env.Env, name: str, resolved: Vec<str>, result: Option<cel.types.Type>) -> str {
+    let f = env.functions.lookup(name) ?? return ""
+    let symbol = operator_symbol(name)
+    let label = symbol ?? name.clone()
+    let kind = if symbol.is_some() { "**Operator**: " } else if is_conversion(name) { "**Type**: " } else { "" }
+    let out = "$kind`$label`"
+    let doc = tidy_doc(f.doc)
+    if !doc.is_empty() { out.push("\n\n$doc") }
+    let is_resolved = f.overloads.any({ o => resolved.contains(o.id) })
+    let is_told = is_resolved
+    if !f.overloads.is_empty() { out.push("\n\n**Overloads**:") }
+    for o in f.overloads {
+        if is_resolved && !resolved.contains(o.id) { continue }
+        out.push("\n- `${signature(name, o)}`")
+        if result is .Some(t) && !o.result.is_exactly(t) { is_told = false }
+    }
+    if result is .Some(t) && !is_told { out.push("\n\n**Return type**: `${t.show()}`") }
+    out.push(link(function_page(name)))
+    out
+}
+
+priv fn macro_text(env: cel.env.Env, name: str) -> str {
+    let out = "`$name` — macro"
+    for m in env.macros {
+        if m.name != name { continue }
+        out = "**Macro**: `$name`"
+        let doc = tidy_doc(m.doc)
+        if !doc.is_empty() { out.push("\n\n$doc") }
+        if !m.examples.is_empty() { out.push("\n\n**Examples**:") }
+        for x in m.examples {
+            if !x.is_empty() { out.push("\n```cel\n$x\n```") }
+        }
+        break
+    }
+    out.push(link(macro_page(name)))
+    out
+}
+
+priv fn keyword_text(name: str) -> str {
+    match name {
+        "true" => "`true` — boolean **true** literal"
+        "false" => "`false` — boolean **false** literal"
+        "null" => "`null` — **null** value\n\nRepresents the absence of a value. Type: `null_type`."
+        _ => ""
+    }
+}
+
+/// Puts text in a code span, fenced with more backticks than it has in a row.
+priv fn code_span(text: str) -> str {
+    let longest: u64 = 0
+    let run: u64 = 0
+    for b in std.bytes.of_str(text) {
+        run = if b == '`' { run + 1 } else { 0 }
+        longest = std.num.max(longest, run)
+    }
+    let fence = "`".repeat(longest + 1)
+    let space = if longest > 0 { " " } else { "" }
+    "$fence$space$text$space$fence"
+}
+
+/// Collects the smallest piece of text around a place that there is something to
+/// say about, and what that is.
+priv struct Finder {
+    at: u64
+    start: u64 = 0
+    end: u64 = 0
+    text: str = ""
+}
+
+priv fn Finder.offer(mut f: Finder, start: u64, end: u64, text: str) {
+    if text.is_empty() || f.at < start || f.at >= end { return }
+    if !f.text.is_empty() && end - start >= f.end - f.start { return }
+    f.start = start
+    f.end = end
+    f.text = text.clone()
+}
+
+/// Offers a function or a macro where a call has its name: after the dot of a
+/// target, or before the parenthesis.
+priv fn Finder.offer_call(mut f: Finder, d: Document, a: cel.ast.Ast, id: i64, call: Call, text: str) {
+    if call.target is .Some(target) {
+        let (from, _) = d.tokens.recorded(a, a.exprs[target].id) ?? return
+        let dot = d.text.find_from(".${call.function}", from) ?? return
+        f.offer(dot + 1, dot + 1 + call.function.len(), text)
+        return
+    }
+    let (open, _) = d.tokens.recorded(a, id) ?? return
+    let n = call.function.len()
+    if open >= n && d.text.is_char_boundary(open - n) && d.text[open - n..open] == call.function { f.offer(open - n, open, text) }
+}
+
+/// Offers what there is to say about functions, operators and keywords.
+priv fn Finder.visit_calls(mut f: Finder, d: Document, a: cel.ast.Ast, env: cel.env.Env, e: u64) {
+    let id = a.exprs[e].id
+    if call_of(a, e) is .Some(call) {
+        // What a call is made on comes first, as does its text.
+        if call.target is .Some(target) { f.visit_calls(d, a, env, target) }
+        let resolved = d.overloads(id)
+        if operator_symbol(call.function).is_some() {
+            if d.tokens.recorded(a, id) is .Some((start, end)) { f.offer(start, end, function_text(env, call.function, resolved, .None)) }
+        } else if !is_standard_macro(call.function) {
+            f.offer_call(d, a, id, call, function_text(env, call.function, resolved, d.type_of(id)))
+        }
+        for arg in call.args { f.visit_calls(d, a, env, arg) }
+        return
+    }
+    if a.exprs[e].kind is .Literal(c) && d.tokens.recorded(a, id) is .Some((start, end)) {
+        if c is .Bool(v) { f.offer(start, end, keyword_text(if v { "true" } else { "false" })) }
+        if c is .Null { f.offer(start, end, keyword_text("null")) }
+    }
+    for part in cel.ast.parts(a, e) { f.visit_calls(d, a, env, part) }
+}
+
+priv fn typed_text(name: str, t: cel.types.Type, doc: str) -> str {
+    if doc.is_empty() { "`$name`: `${t.show()}`" } else { "`$name`: `${t.show()}`\n\n$doc" }
+}
+
+/// Offers the types of declared variables and of the fields selected.
+priv fn Finder.visit_declared(mut f: Finder, d: Document, a: cel.ast.Ast, e: Environment) {
+    let bound = bindings(a)
+    each_expr(a, a.root) { x =>
+        let id = a.exprs[x].id
+        if d.tokens.recorded(a, id) is .Some((start, end)) {
+            match a.exprs[x].kind {
+                .Ident(name) if !bound.contains(id) => {
+                    // The last of several declarations is the one that counts.
+                    let declared: Option<cel.decls.Variable> = .None
+                    for v in e.env.variables {
+                        if v.name == name { declared = .Some(v.clone()) }
+                    }
+                    if declared is .Some(v) { f.offer(start, end, typed_text(name, d.type_of(id) ?? v.type.clone(), v.doc)) }
+                }
+                .Select { operand, field, .. } => {
+                    if d.type_of(id) is .Some(t) && find_word(d.text, field, end) is .Some(at) {
+                        f.offer(at, at + field.len(), typed_text(field, t, e.field_doc(d.type_of(a.exprs[operand].id), field)))
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn bound_text(name: str, t: Option<cel.types.Type>, by: str) -> str {
+    let type = if t is .Some(x) { ": `${x.show()}`" } else { "" }
+    "`$name`$type\n\nBound by `$by`."
+}
+
+/// The type of a name that a comprehension binds, by what it is taken from: the
+/// elements of a list, the keys of a map, with a second name also the indexes and
+/// the values, or the initial value for what `cel.bind` binds.
+pub fn loop_type(d: Document, a: cel.ast.Ast, e: u64, name: str) -> Option<cel.types.Type> {
+    if d.checked is .Some(c) && a.exprs[e].kind is .Fold(f) {
+        if name == f.accu { return c.types.lookup(a.exprs[f.init].id) }
+        let range = c.types.lookup(a.exprs[f.range].id)?
+        let is_list = range.kind == .List
+        if name == f.var && is_list && !f.var2.is_empty() { return .Some(cel.types.Type.of(.Int)) }
+        let i: u64 = if name == f.var || is_list { 0 } else { 1 }
+        return .Some(if i < range.params.len() { range.params[i].clone() } else { cel.types.Type.of(.Dyn) })
+    }
+    .None
+}
+
+/// Offers the names that macros bind.
+priv fn Finder.visit_bound(mut f: Finder, d: Document, a: cel.ast.Ast) {
+    let bound = bindings(a)
+    each_expr(a, a.root) { x =>
+        let id = a.exprs[x].id
+        if bound.lookup(id) is .Some(binder) && ident_name(a, x) is .Some(name) && d.tokens.written(a, id) is .Some((start, end)) {
+            if macro_call_of(a, binder) is .Some(call) { f.offer(start, end, bound_text(name, d.type_of(id), call.function)) }
+        }
+    }
+    each_expr(a, a.root) { x =>
+        for decl in declarations(a, x) {
+            if d.tokens.written(a, a.exprs[decl].id) is .Some((start, end)) && ident_name(a, decl) is .Some(name) {
+                if macro_call_of(a, a.exprs[x].id) is .Some(call) { f.offer(start, end, bound_text(name, loop_type(d, a, x, name), call.function)) }
+            }
+        }
+    }
+}
+
+/// The value of the smallest expression around some text, if that is a call or a
+/// selection. A literal or a name says itself what it is. The expression is
+/// evaluated on its own, so one with a name bound outside it has no value.
+priv fn value_around(mut p: cel.syntax.Parser, d: Document, a: cel.ast.Ast, env: cel.env.Env, start: u64, end: u64) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env } {
+    let s = Spans.of(d.tokens, a)
+    let best: Option<(u64, i64, u64, u64)> = .None
+    for (id, n) in s.by_id.entries() {
+        let x = s.list[n]
+        if x.empty || x.start > start || end > x.end { continue }
+        if best is .Some(b) && b.0 <= x.end - x.start { continue }
+        best = .Some((x.end - x.start, id, x.start, x.end))
+    }
+    let (_, id, from, to) = best?
+    let e = find_expr(a, a.root, id)?
+    let has_value = a.exprs[e].kind is .Call { .. } || a.exprs[e].kind is .Fold(_) || a.exprs[e].kind is .Select { .. }
+    if !has_value { return .None }
+    let part = Document.read(mut p, env, d.text[from..to].clone())
+    if part.constant is .Some(.Value { text }) { .Some(text.clone()) } else { .None }
+}
+
+/// What there is to say about the text at a position, as Markdown.
+pub fn hover(mut p: cel.syntax.Parser, d: Document, e: Environment, at: Position) -> Option<(str, Range)> needs { std.sys.Fs, std.sys.Env } {
+    let offset = offset_of(d.text, at)
+    if offset >= d.text.len() { return .None }
+    if d.ast is .Some(a) {
+        let f = Finder { at: offset }
+        f.visit_calls(d, a, e.env, a.root)
+        let ids = a.macro_calls.keys()
+        ids.sort()
+        for id in ids {
+            let call = macro_call_of(a, id) ?? continue
+            if is_standard_macro(call.function) { f.offer_call(d, a, id, call, macro_text(e.env, call.function)) }
+        }
+        f.visit_declared(d, a, e)
+        f.visit_bound(d, a)
+        if f.text.is_empty() { return .None }
+        if value_around(mut p, d, a, e.env, f.start, f.end) is .Some(value) { f.text.push("\n\n**Value**: ${code_span(value)}") }
+        return .Some((f.text.clone(), range_at(d.text, f.start, f.end)))
+    }
+    .None
+}

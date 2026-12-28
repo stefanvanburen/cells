@@ -1,0 +1,76 @@
+namespace cells
+
+/// What an expression comes to without any input.
+pub enum Constant {
+    /// What it evaluates to, as CEL writes it.
+    Value { text: str }
+    /// Why it always fails, and the id of the expression that does, or 0.
+    Failure { message: str, node: i64 }
+}
+
+/// All there is to know of an expression in an environment.
+pub struct Document {
+    pub text: str
+    pub tokens: Tokens
+    /// The expression as it is written, if it parses.
+    pub ast: Option<cel.ast.Ast> = .None
+    /// The expression with its names resolved, if it is well typed.
+    pub checked: Option<cel.check.Checked> = .None
+    /// What is wrong with it: errors in the syntax, or else in the types.
+    pub issues: Vec<cel.ast.Issue> = []
+    pub constant: Option<Constant> = .None
+}
+
+/// Parses, checks and, if it may be a constant, evaluates an expression.
+pub fn Document.read(mut p: cel.syntax.Parser, env: cel.env.Env, text: str) -> Document needs { std.sys.Fs, std.sys.Env } {
+    let d = Document { text: text.clone(), tokens: Tokens.new(text) }
+    let parsed = cel.parse.parse(mut p, env.parsing, text)
+    if parsed.issues.count > 0 {
+        d.issues = parsed.issues.list
+        return d
+    }
+    d.ast = .Some(parsed.ast.clone())
+    let checked = cel.check.check(env, parsed.ast, parsed.line_starts)
+    if checked.issues.count > 0 {
+        d.issues = checked.issues.list
+        return d
+    }
+    d.constant = evaluate(env, checked)
+    d.checked = .Some(checked)
+    d
+}
+
+/// Parses and checks an expression, if nothing is wrong with it.
+pub fn compile(mut p: cel.syntax.Parser, env: cel.env.Env, text: str) -> Option<cel.check.Checked> {
+    let parsed = cel.parse.parse(mut p, env.parsing, text)
+    if parsed.issues.count > 0 { return .None }
+    let checked = cel.check.check(env, parsed.ast, parsed.line_starts)
+    if checked.issues.count > 0 { .None } else { .Some(checked) }
+}
+
+/// Evaluates an expression, unless its value depends on a variable, it calls
+/// something without an implementation, as all a configuration declares is, or
+/// it takes too long.
+priv fn evaluate(env: cel.env.Env, checked: cel.check.Checked) -> Option<Constant> needs { std.sys.Fs, std.sys.Env } {
+    for r in checked.references.values() {
+        if r.overloads.any({ o => !env.implemented.contains(o) }) { return .None }
+    }
+    let plan = cel.plan.plan(env, checked) catch { _ => return .None }
+    let machine = cel.eval.Machine.new(env)
+    let v = cel.eval.run(mut machine, env, plan) catch { _ => return .None }
+    match v {
+        .Unknown => .None
+        .Error(e) => .Some(.Failure { message: e.message.clone(), node: e.node })
+        _ => .Some(.Value(cel.message.format(mut machine.heap, env.schema, v)))
+    }
+}
+
+/// The type of an expression, if the document is well typed.
+pub fn Document.type_of(d: Document, id: i64) -> Option<cel.types.Type> {
+    if d.checked is .Some(c) { .Some(c.types.lookup(id) ?? cel.types.Type.of(.Dyn)) } else { .None }
+}
+
+/// The overloads a call resolved to, if the document is well typed.
+pub fn Document.overloads(d: Document, id: i64) -> Vec<str> {
+    if d.checked is .Some(c) && c.references.get_view(id) is .Some(r) { r.overloads.clone() } else { [] }
+}

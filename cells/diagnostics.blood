@@ -1,0 +1,239 @@
+namespace cells
+
+@derive(Copy, Eq)
+pub enum Severity {
+    Error
+    Warning
+    Hint
+}
+
+/// Something to report about a document.
+pub struct Diagnostic {
+    pub range: Range
+    pub severity: Severity
+    pub message: str
+    /// Names that an undeclared one may have been meant to be.
+    pub suggestions: Vec<str> = []
+    /// Extensions that declare the name, or the one suggestion.
+    pub extensions: Vec<str> = []
+}
+
+/// Extends what cel-go says about an undeclared name, so that the advice is
+/// something that can be done in a configuration.
+priv struct Advice {
+    /// The message without a hint.
+    fact: str
+    name: str
+    suggestions: Vec<str> = []
+    extensions: Vec<str> = []
+}
+
+priv const UNDECLARED: str = "undeclared reference to '"
+
+/// The text between `start` and the first `end` after it, and what follows.
+priv fn between(text: str, start: str, end: str) -> Option<(str, str)> {
+    if !text.starts_with(start) { return .None }
+    let stop = text.find_from(end, start.len()) ?? return .None
+    if stop == start.len() { return .None }
+    .Some((text[start.len()..stop].clone(), text[stop + end.len()..text.len()].clone()))
+}
+
+/// Reads a message about an undeclared name and its hint, if it is one.
+priv fn advise(message: str) -> Option<Advice> {
+    let (name, hint) = between(message, UNDECLARED, "'")?
+    if !hint.is_empty() && !(hint.starts_with(" (") && hint.ends_with(")")) { return .None }
+    let out = Advice { fact: "$UNDECLARED$name'", name }
+    // The hint comes after the container, if there is one.
+    if between(hint, " (in container '", "')") is .Some((_, more)) { hint = more }
+    if between(hint, " (did you mean '", "'") is .Some((first, more)) {
+        if between(more, " or '", "'") is .Some((second, end)) && end == "?)" {
+            out.suggestions = [first, second]
+        } else if more == "?)" || more.starts_with("?, enable with `") {
+            out.suggestions = [first]
+        }
+    }
+    .Some(out)
+}
+
+/// Finds the extensions that would help, given whether the name is called.
+priv fn Advice.consult(mut x: Advice, catalog: Catalog, message: str, is_called: bool) {
+    let direct = catalog.declaring(x.name)
+    if !direct.is_empty() {
+        x.suggestions = []
+        x.extensions = direct
+    } else if !x.suggestions.is_empty() && message.contains("'?, enable with `") {
+        // The name is in a library that the environment lacks.
+        x.extensions = catalog.declaring(x.suggestions[0])
+        if x.extensions.is_empty() { x.suggestions = [] }
+    } else if x.suggestions.is_empty() && is_called && catalog.closest(x.name) is .Some(name) {
+        x.extensions = catalog.declaring(name)
+        x.suggestions = [name]
+    }
+}
+
+priv fn Advice.message(x: Advice, original: str) -> str {
+    if x.extensions.is_empty() { return original.clone() }
+    let which = ""
+    for i in 0..x.extensions.len() {
+        if i > 0 { which.push(" or ") }
+        which.push("`${x.extensions[i]}`")
+    }
+    let noun = if x.extensions.len() > 1 { "extensions" } else { "extension" }
+    let hint = if x.suggestions.is_empty() { "" } else { "did you mean '${x.suggestions[0]}'?, " }
+    "${x.fact} (${hint}enable the $which $noun)"
+}
+
+/// Puts operators in place of the names of the functions that stand for them.
+priv fn with_operators(message: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let open = message.find_from("'", from) ?? break
+        let close = message.find_from("'", open + 1) ?? break
+        if close == open + 1 {
+            // Two quotes have nothing between them, but the second may start a
+            // name.
+            out.push(message[from..close])
+            from = close
+            continue
+        }
+        let name = message[open + 1..close]
+        let text = operator_text(name) ?? ""
+        out.push(message[from..open + 1])
+        out.push(if text.is_empty() { name.clone() } else { text })
+        out.push("'")
+        from = close + 1
+    }
+    out.push(message[from..message.len()])
+    out
+}
+
+/// What tells the macro called as the name at one token, with the arguments that
+/// the parenthesis at another opens, from others.
+priv fn called_key(t: Tokens, name: u64, open: u64) -> str {
+    let close = t.partner(.Some(open)) ?? return ""
+    let args: i64 = 0
+    if t.after(.Some(open)) != .Some(close) {
+        args = 1
+        let i = open + 1
+        while i < close {
+            if t.partner(.Some(i)) is .Some(end) && end > i {
+                i = end
+            } else if t.list[i].kind == cel.lex.COMMA {
+                args += 1
+            }
+            i += 1
+        }
+    }
+    macro_key(t.text_of(name), args, t.kind(t.before(.Some(name))) == cel.lex.DOT)
+}
+
+/// Reports an undeclared name where it is written. cel-go has the place of a
+/// name, but for a function that of the parenthesis after it.
+priv fn undeclared(d: Document, a: cel.ast.Ast, issue: cel.ast.Issue, mut catalog: Catalog) -> Option<Diagnostic> {
+    let advice = advise(issue.message)?
+    let t = d.tokens
+    let i = t.anchor(a, issue.id)?
+    let open: Option<u64> = .None
+    if t.list[i].kind == cel.lex.LPAREN {
+        open = .Some(i)
+        i = t.before(open)?
+    }
+    if !t.is_name(.Some(i)) || t.text_of(i) != advice.name { return .None }
+    catalog.load()
+    let declaring: Vec<str> = if open is .Some(o) { catalog.declaring(called_key(t, i, o)) } else { [] }
+    if declaring.is_empty() {
+        advice.consult(catalog, issue.message, open.is_some())
+    } else {
+        advice.suggestions = []
+        advice.extensions = declaring
+    }
+    .Some(Diagnostic {
+        range: range_at(d.text, t.list[i].start, t.list[i].end), severity: .Error, message: advice.message(issue.message)
+        suggestions: advice.suggestions, extensions: advice.extensions
+    })
+}
+
+/// Reports an issue from where it is to the end of the line, since cel-go has no
+/// end for it.
+priv fn plain(d: Document, issue: cel.ast.Issue, mut catalog: Catalog) -> Diagnostic {
+    let line = std.num.max(issue.at.line - 1, 0)
+    let offset = offset_of_char(d.text, line, std.num.max(issue.at.column, 0)) ?? 0
+    let message = with_operators(issue.message)
+    if advise(message) is .Some(found) {
+        let advice = found.clone()
+        catalog.load()
+        advice.consult(catalog, message, false)
+        message = advice.message(message)
+    }
+    let end = Position { line: line.to_u64() }
+    if offset_of_char(d.text, line, 0) is .Some(start) && start < d.text.len() {
+        end = position_at(d.text, d.text.find_from("\n", start) ?? d.text.len())
+    }
+    Diagnostic { range: Range { start: position_at(d.text, offset), end }, severity: .Error, message }
+}
+
+/// Reports an expression that always fails, on the part that does if cel-go
+/// knows which.
+priv fn failing(d: Document, a: cel.ast.Ast, message: str, node: i64) -> Diagnostic {
+    let s = Spans.of(d.tokens, a)
+    let start: u64 = 0
+    let end = d.text.len()
+    while start < end && is_blank(d.text.byte(start)) { start += 1 }
+    while end > start && is_blank(d.text.byte(end - 1)) { end -= 1 }
+    let range = range_at(d.text, start, end)
+    if s.by_id.lookup(node) is .Some(n) && !s.list[n].empty { range = range_at(d.text, s.list[n].start, s.list[n].end) }
+    Diagnostic { range, severity: .Error, message: "always fails: $message" }
+}
+
+/// Points out each name that a macro binds and nothing uses. One that starts
+/// with an underscore is meant to be unused, and so may be the first of two,
+/// since the second is only to be had along with it.
+priv fn unused(d: Document, a: cel.ast.Ast, env: cel.env.Env) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = []
+    let seen: Set<i64> = Set.new()
+    each_expr(a, a.root) { e =>
+        let list = declarations(a, e)
+        for x in list[(if list.len() == 2 { 1u64 } else { 0u64 })..list.len()] {
+            let id = a.exprs[x].id
+            let name = ident_name(a, x) ?? ""
+            if !seen.contains(id) && !name.starts_with("_") && d.tokens.written(a, id) is .Some((start, end)) {
+                let range = range_at(d.text, start, end)
+                if name_at(d, env, range.start) is .Some(n) && occurrences(d, n.name, n.binder).len() == 1 {
+                    out.push(Diagnostic { range, severity: .Hint, message: "'$name' is never used" })
+                }
+            }
+            seen.insert(id)
+        }
+    }
+    out.sort_by_key(|x| (x.range.start.line, x.range.start.character))
+    out
+}
+
+/// What is wrong with a document that does not parse.
+pub fn syntax_errors(d: Document, mut catalog: Catalog) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = []
+    if d.ast.is_none() {
+        for issue in d.issues { out.push(plain(d, issue, mut catalog)) }
+    }
+    out
+}
+
+/// Everything to report about a document. Type errors are only warnings if the
+/// environment declares nothing, since every variable is unknown then.
+pub fn diagnose(d: Document, e: Environment, mut catalog: Catalog) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = []
+    if d.text.trim().is_empty() { return out }
+    if d.ast is .Some(a) {
+        for issue in d.issues {
+            let found = undeclared(d, a, issue, mut catalog) ?? plain(d, issue, mut catalog)
+            if !e.is_declared() { found.severity = .Warning }
+            out.push(found)
+        }
+        if d.constant is .Some(.Failure { message, node }) { out.push(failing(d, a, message, node)) }
+        out.append_move(unused(d, a, e.env))
+    } else {
+        out = syntax_errors(d, mut catalog)
+    }
+    out
+}

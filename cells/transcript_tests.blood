@@ -1,0 +1,146 @@
+namespace cells.transcripts
+
+// Replays the transcripts in `testdata`, on a file system in memory. Lines are
+// told apart by what they start with:
+//
+//     # why                a comment
+//     file a.cel "1 + 2"   writes a file, with its content as in JSON
+//     copy a.cel b         copies a file of this repository to one named b
+//     remove a.cel         removes a file
+//     | 1 + 2              gives the next command a line of input
+//     $ check a.cel        runs cells
+//     > {"id": 1, …}       sends a message to the server that runs
+//
+// The others are what comes of that: two spaces and a line of output, `!` and
+// one of errors, `\` if the last line has no end, `<` and a message from the
+// server, or `?` and an exit code that is not 0. `RECORD=1 blood test` writes
+// them anew.
+
+priv struct Tape {
+    lines: Vec<str>
+    at: u64 = 0
+    /// What the command can read from stdin.
+    input: str = ""
+    /// Whether it is a server, which reads the messages that follow it.
+    is_server: bool = false
+    result: str = ""
+}
+
+priv fn is_answer(line: str) -> bool { ["  ", "! ", "\\", "< ", "? "].any({ mark => line.starts_with(mark) }) }
+
+/// Notes what a command wrote, a mark before each line.
+priv fn Tape.note(mut t: Tape, mark: str, text: str) {
+    if text.is_empty() { return }
+    if text.starts_with("Content-Length: ") {
+        let body = text.find("\r\n\r\n") ?? 0
+        t.result.push("< ${text[body + 4..text.len()]}\n")
+        return
+    }
+    let whole = if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text.clone() }
+    for line in whole.split("\n") { t.result.push("$mark$line\n") }
+    if !text.ends_with("\n") { t.result.push("\\\n") }
+}
+
+/// Goes to the next step, and notes it.
+priv fn Tape.step(mut t: Tape) -> Option<str> {
+    while t.at < t.lines.len() {
+        let line = t.lines[t.at].clone()
+        t.at += 1
+        if is_answer(line) { continue }
+        if t.at < t.lines.len() || !line.is_empty() { t.result.push("$line\n") }
+        return .Some(line)
+    }
+    .None
+}
+
+/// Does a step that is about a file, on the file system in memory.
+priv fn change(line: str) needs { std.sys.Fs } {
+    let words = line.split(" ")
+    try {
+        if line.starts_with("file ") {
+            std.sys.Fs.make_dir_all(cells.directory_of(words[1]))?
+            let content = std.json.Value.parse(line[6 + words[1].len()..line.len()])?.as_str() ?? ""
+            std.sys.Fs.write(words[1], std.bytes.of_str(content))?
+        } else if line.starts_with("copy ") {
+            std.sys.Fs.make_dir_all(cells.directory_of(words[2]))?
+            std.sys.Fs.write(words[2], provide { std.sys.SystemFs } { std.sys.Fs.read(words[1])? })?
+        } else if line.starts_with("remove ") {
+            std.sys.Fs.remove(words[1])?
+        }
+    } catch { _ => { assert line.is_empty() } }
+}
+
+/// Gives a command its input, or the server the next message. Steps up to that are
+/// done now, by when the server has answered the messages before.
+priv fn read(tape: std.sync.Shared<std.sync.Mutex<Tape>>, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs } {
+    let input = tape.with_mutex(|mut t: Tape| -> str { std.mem.replace(mut t.input, "") })
+    while input.is_empty() {
+        let line = tape.with_mutex(|mut t: Tape| -> Option<str> {
+            if !t.is_server || (t.at < t.lines.len() && t.lines[t.at].starts_with("$ ")) { .None } else { t.step() }
+        }) ?? break
+        change(line)
+        if line.starts_with("> ") {
+            let body = line[2..line.len()]
+            input = "Content-Length: ${body.len()}\r\n\r\n$body"
+        }
+    }
+    into.push_str(input)
+    input.len()
+}
+
+priv layer Taped(tape: std.sync.Shared<std.sync.Mutex<Tape>>): std.sys.Stdio needs { std.sys.Fs } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { read(tape, mut into) }
+    fn read_in_max(mut into: std.bytes.Bytes, _max: u64) -> u64 fails { std.sys.IoError } { read(tape, mut into) }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let text = std.text.from_utf8_lossy(bytes)
+        tape.with_mutex(|mut t: Tape| { t.note("  ", text) })
+    }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } {
+        let text = std.text.from_utf8_lossy(bytes)
+        tape.with_mutex(|mut t: Tape| { t.note("! ", text) })
+    }
+    fn eprintln(text: str) { tape.with_mutex(|mut t: Tape| { t.note("! ", "$text\n") }) }
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+/// Does what a transcript says, and writes one of what happens.
+priv fn replay(transcript: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let lines: Vec<str> = []
+    for line in transcript.split("\n") { lines.push(line.clone()) }
+    let tape = std.sync.Shared.new_mutex<Tape>(Tape { lines })
+    provide { std.sys.MemFs, std.sys.Env.Empty, Taped(tape) } {
+        loop {
+            let line = tape.with_mutex(|mut t: Tape| -> Option<str> { t.step() }) ?? break
+            change(line)
+            if line.starts_with("| ") { tape.with_mutex(|mut t: Tape| { t.input.push("${line[2..line.len()]}\n") }) }
+            if !line.starts_with("$ ") { continue }
+            let args: Vec<str> = []
+            for word in line.split(" ") { if word != "$" { args.push(word.clone()) } }
+            tape.with_mutex(|mut t: Tape| { t.is_server = args.contains("serve") })
+            let code = cells.main.start(args)
+            tape.with_mutex(|mut t: Tape| {
+                t.input = ""
+                if code != 0 { t.result.push("? $code\n") }
+            })
+        }
+    }
+    let result = tape.with_mutex(|mut t: Tape| -> str { t.result.clone() })
+    std.sync.Shared.release_mutex(move tape)
+    result
+}
+
+test "transcripts" {
+    provide { std.sys.Host } {
+        for entry in std.sys.Fs.list("testdata")? {
+            if !entry.name.ends_with(".txt") { continue }
+            let path = "testdata/${entry.name}"
+            let expected = std.text.from_utf8(std.sys.Fs.read(path)?)?
+            let actual = replay(expected)
+            if std.sys.Env.var("RECORD").is_some() {
+                std.sys.Fs.write(path, std.bytes.of_str(actual))?
+            } else {
+                assert cells.unified_diff(expected, actual) == ""
+            }
+        }
+    }
+}

@@ -1,0 +1,184 @@
+namespace cells
+
+/// When a piece of text is there: always, or only if the group it is in is on
+/// one line or broken across several.
+@derive(Copy, Eq)
+pub enum When {
+    Always
+    Flat
+    Broken
+}
+
+@derive(Copy, Eq)
+priv enum TagKind {
+    Text
+    Spaces
+    Breaks
+    Group
+    Indent
+}
+
+priv struct Tag {
+    kind: TagKind
+    text: str = ""
+    when: When = .Always
+    /// Whether it holds a line break, or is a group that is to have some.
+    broken: bool = false
+    width: i64 = 0
+    /// How many of the tags that follow are inside it.
+    children: u64 = 0
+}
+
+/// Text to be laid out in nested groups, each of which is on one line if that
+/// fits in `limit` columns and has no line breaks in it, and broken otherwise.
+/// Adjacent spaces and line breaks become the longest of them, and spaces before
+/// or after a line break go.
+pub struct Layout {
+    limit: i64
+    tags: Vec<Tag> = []
+    /// The last text so far while widths are worked out.
+    last: Option<u64> = .None
+    column: i64 = 0
+    out: str = ""
+    spaces: u64 = 0
+    breaks: u64 = 0
+}
+
+pub fn Layout.text(mut l: Layout, text: str, when: When) {
+    if text.is_empty() { return }
+    let bytes = std.bytes.of_str(text)
+    let kind: TagKind = if bytes.all({ b => b == ' ' }) { .Spaces } else if bytes.all({ b => b == '\n' }) { .Breaks } else { .Text }
+    l.tags.push(Tag { kind, text: text.clone(), when })
+}
+
+/// Starts a group, or text whose lines after the first are indented, and returns
+/// what [Layout.close] ends it by.
+pub fn Layout.group(mut l: Layout) -> u64 {
+    l.tags.push(Tag { kind: .Group })
+    l.tags.len() - 1
+}
+
+pub fn Layout.indent(mut l: Layout, by: str) -> u64 {
+    l.tags.push(Tag { kind: .Indent, text: by.clone() })
+    l.tags.len() - 1
+}
+
+pub fn Layout.close(mut l: Layout, tag: u64) { l.tags[tag].children = l.tags.len() - tag - 1 }
+
+/// Which of two adjacent texts to keep.
+priv fn merge(a: Tag, b: Tag) -> (bool, bool) {
+    if a.kind == .Text || b.kind == .Text { return (true, true) }
+    if a.kind != b.kind { return (a.kind == .Breaks, b.kind == .Breaks) }
+    let wider = a.text.len() < b.text.len()
+    (!wider, wider)
+}
+
+/// The columns a text takes up, for which a tab counts as one.
+priv fn columns(text: str) -> i64 {
+    let n: u64 = 0
+    let parts = text.split("\t")
+    for part in parts { n += std.text.str_width(part) }
+    (n + parts.len() - 1).to_i64()
+}
+
+/// Works out how wide everything is on one line.
+priv fn Layout.measure(mut l: Layout, from: u64, to: u64) -> (i64, bool) {
+    let total: i64 = 0
+    let broken = false
+    let i = from
+    while i < to {
+        let next = i + 1 + l.tags[i].children
+        let kind = l.tags[i].kind
+        if kind != .Group && kind != .Indent {
+            if l.last is .Some(p) {
+                let (keep_last, keep) = merge(l.tags[p], l.tags[i])
+                if !keep_last {
+                    total -= l.tags[p].width
+                    l.last = .None
+                } else if !keep {
+                    i = next
+                    continue
+                }
+            }
+            l.tags[i].broken = l.tags[i].text.contains("\n")
+            l.tags[i].width = columns(l.tags[i].text)
+            if l.tags[i].when != .Broken { l.last = .Some(i) }
+        }
+        let (width, has_break) = l.measure(i + 1, next)
+        l.tags[i].width += width
+        l.tags[i].broken = l.tags[i].broken || has_break
+        if l.tags[i].when != .Broken {
+            total += l.tags[i].width
+            broken = broken || l.tags[i].broken
+        }
+        i = next
+    }
+    (total, broken)
+}
+
+/// Decides which groups to break.
+priv fn Layout.fit(mut l: Layout, from: u64, to: u64, indent: i64) {
+    let i = from
+    while i < to {
+        let next = i + 1 + l.tags[i].children
+        if l.tags[i].when != .Flat {
+            match l.tags[i].kind {
+                .Group => {
+                    let width = l.tags[i].width
+                    l.tags[i].broken = l.tags[i].broken || l.column + width > l.limit
+                    if l.tags[i].broken { l.fit(i + 1, next, indent) } else { l.column += width }
+                }
+                .Indent => l.fit(i + 1, next, indent + columns(l.tags[i].text))
+                _ => {
+                    let text = l.tags[i].text.clone()
+                    if l.column == 0 { l.column = indent }
+                    let end = text.rfind("\n") ?? text.len()
+                    if end < text.len() {
+                        l.column = columns(text[end + 1..text.len()])
+                    } else {
+                        l.column += columns(text)
+                    }
+                }
+            }
+        }
+        i = next
+    }
+}
+
+priv fn Layout.print(mut l: Layout, from: u64, to: u64, broken: bool, indent: str) {
+    let i = from
+    while i < to {
+        let next = i + 1 + l.tags[i].children
+        let hidden: When = if broken { .Flat } else { .Broken }
+        if l.tags[i].when != hidden {
+            let n = l.tags[i].text.len()
+            match l.tags[i].kind {
+                .Text => {
+                    if l.breaks > 0 {
+                        for _ in 0..l.breaks { l.out.push("\n") }
+                        l.out.push(indent)
+                    } else {
+                        for _ in 0..l.spaces { l.out.push(" ") }
+                    }
+                    l.breaks = 0
+                    l.spaces = 0
+                    l.out.push(l.tags[i].text)
+                }
+                .Spaces => l.spaces = std.num.max(l.spaces, n)
+                .Breaks => l.breaks = std.num.max(l.breaks, n)
+                .Group => l.print(i + 1, next, l.tags[i].broken, indent)
+                .Indent => l.print(i + 1, next, broken, "$indent${l.tags[i].text}")
+            }
+        }
+        i = next
+    }
+}
+
+/// Lays everything out, without spaces and line breaks at the end.
+pub fn Layout.render(mut l: Layout) -> str {
+    let n = l.tags.len()
+    let _ = l.measure(0, n)
+    l.fit(0, n, 0)
+    l.print(0, n, true, "")
+    l.out.clone()
+}

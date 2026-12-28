@@ -2,10 +2,9 @@
 # See https://prek.j178.dev for more information.
 #:schema https://www.schemastore.org/prek.json
 
-# internal/lsp/testdata holds fixtures whose exact bytes the tests assert:
-# cursor positions, empty and whitespace-only files, and format goldens.
-# The whitespace fixers would rewrite them.
-exclude = "^internal/lsp/testdata/"
+# testdata holds transcripts whose exact bytes the tests assert, spaces at the
+# ends of lines included, which the whitespace fixers would remove.
+exclude = "^testdata/"
 
 [[repos]]
 repo = "builtin"
@@ -22,16 +21,9 @@ hooks = [
 [[repos]]
 repo = "local"
 hooks = [
-  # -d and -diff exit 1 when they would change something, so each hook fails
-  # with the patch it wants instead of editing the tree mid-commit.
-  { id = "gofmt", name = "gofmt", entry = "gofmt -d", language = "system", types = ["go"] },
-  { id = "go-fix", name = "go fix", entry = "go fix -diff ./...", language = "system", pass_filenames = false, types = ["go"] },
-  { id = "go-vet", name = "go vet", entry = "go vet ./...", language = "system", pass_filenames = false, types = ["go"] },
-  # A go.mod tool dependency, so go.mod is the one place its version is set.
-  { id = "staticcheck", name = "staticcheck", entry = "go tool staticcheck ./...", language = "system", pass_filenames = false, types = ["go"] },
+  { id = "blood-check", name = "blood check", entry = "blood check", language = "system", pass_filenames = false, files = "\\.blood$" },
   # always_run because testdata changes what the tests assert, and the global
-  # exclude above keeps internal/lsp/testdata from matching any files pattern.
-  # The test cache makes runs that change nothing it depends on near-instant.
-  { id = "go-test", name = "go test", entry = "go test -race ./...", language = "system", pass_filenames = false, always_run = true },
+  # exclude above keeps it from matching any files pattern.
+  { id = "blood-test", name = "blood test", entry = "blood test", language = "system", pass_filenames = false, always_run = true },
   { id = "tombi-format", name = "tombi format", entry = "tombi format", language = "system", files = "^prek\\.toml$" },
 ]

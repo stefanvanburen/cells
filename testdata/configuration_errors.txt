@@ -1,0 +1,775 @@
+# Configurations that cannot be used, and why.
+file /w/0/cel.yaml "container"
+file /w/0/a.cel "1"
+$ check /w/0/a.cel
+! /w/0/a.cel: /w/0/cel.yaml: yaml: unmarshal errors:
+!   line 1: cannot unmarshal !!str `container` into env.Config
+? 2
+file /w/1/cel.yaml "name: {}\n"
+file /w/1/a.cel "1"
+$ check /w/1/a.cel
+! /w/1/a.cel: /w/1/cel.yaml: yaml: unmarshal errors:
+!   line 1: cannot unmarshal !!map into string
+? 2
+file /w/2/cel.yaml "name: [a]\n"
+file /w/2/a.cel "1"
+$ check /w/2/a.cel
+! /w/2/a.cel: /w/2/cel.yaml: yaml: unmarshal errors:
+!   line 1: cannot unmarshal !!seq into string
+? 2
+file /w/3/cel.yaml "stdlib: a\n"
+file /w/3/a.cel "1"
+$ check /w/3/a.cel
+! /w/3/a.cel: /w/3/cel.yaml: yaml: unmarshal errors:
+!   line 1: cannot unmarshal !!str `a` into env.LibrarySubset
+? 2
+file /w/4/cel.yaml "container: .a\n"
+file /w/4/a.cel "1"
+$ check /w/4/a.cel
+! /w/4/a.cel: container name must not contain a leading '.': .a
+? 2
+file /w/5/cel.yaml "functions:\n- a\n"
+file /w/5/a.cel "1"
+$ check /w/5/a.cel
+! /w/5/a.cel: /w/5/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!str `a` into env.Function
+? 2
+file /w/6/cel.yaml "context_variable: {ty"
+file /w/6/a.cel "1"
+$ check /w/6/a.cel
+! /w/6/a.cel: /w/6/cel.yaml: yaml: line 1: did not find expected ',' or '}'
+? 2
+file /w/7/cel.yaml "context_variable: {}\n"
+file /w/7/a.cel "1"
+$ check /w/7/a.cel
+! /w/7/a.cel: /w/7/cel.yaml: invalid context variable: missing type name
+? 2
+file /w/8/cel.yaml "imports:\n- {name: a.}\n"
+file /w/8/a.cel "1"
+$ check /w/8/a.cel
+! /w/8/a.cel: invalid qualified name: a., wanted name of the form 'qualified.name'
+? 2
+file /w/9/cel.yaml "imports:\n- {name: é.b}\n"
+file /w/9/a.cel "1"
+$ check /w/9/a.cel
+! /w/9/a.cel: invalid qualified name: é.b, wanted name of the form 'qualified.name'
+? 2
+file /w/10/cel.yaml "extensions:\n- {name: \"\"}\n"
+file /w/10/a.cel "1"
+$ check /w/10/a.cel
+! /w/10/a.cel: /w/10/cel.yaml: invalid extension: missing name
+? 2
+file /w/11/cel.yaml "stuff: [&m {name: merged,"
+file /w/11/a.cel "1"
+$ check /w/11/a.cel
+! /w/11/a.cel: /w/11/cel.yaml: yaml: line 1: did not find expected node content
+? 2
+file /w/12/cel.yaml "variables:\n- {name: true}\n"
+file /w/12/a.cel "1"
+$ check /w/12/a.cel
+! /w/12/a.cel: /w/12/cel.yaml: invalid variable "true": invalid type: nil
+? 2
+file /w/13/cel.yaml "context_variable: acme.v1.User\n"
+file /w/13/a.cel "1"
+$ check /w/13/a.cel
+! /w/13/a.cel: /w/13/cel.yaml: yaml: unmarshal errors:
+!   line 1: cannot unmarshal !!str `acme.v1...` into env.internalContextVariable
+? 2
+file /w/14/cel.yaml "functions:\n- {name: f, overloads: a}\n"
+file /w/14/a.cel "1"
+$ check /w/14/a.cel
+! /w/14/a.cel: /w/14/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!str `a` into []*env.Overload
+? 2
+file /w/15/cel.yaml "imports:\n- {name: a.x}\n- {name: null}\n"
+file /w/15/a.cel "1"
+$ check /w/15/a.cel
+! /w/15/a.cel: /w/15/cel.yaml: invalid import: missing type name
+? 2
+file /w/16/cel.yaml "variables:\n- abc\n- {name: a, name: b}\n"
+file /w/16/a.cel "1"
+$ check /w/16/a.cel
+! /w/16/a.cel: /w/16/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!str `abc` into env.internalVariable
+!   line 3: mapping key "name" already defined at line 3
+? 2
+file /w/17/cel.yaml "context_variable: {type: acme.v1.User}\n"
+file /w/17/a.cel "1"
+$ check /w/17/a.cel
+! /w/17/a.cel: invalid context proto type: "acme.v1.User"
+? 2
+file /w/18/cel.yaml "stdlib: {disabled: true}\ncontainer: acme\n"
+file /w/18/a.cel "1"
+$ check /w/18/a.cel
+! /w/18/a.cel: invalid subset of stdlib: create a custom env
+? 2
+file /w/19/cel.yaml "extensions:\n- {name: network, version: x}\n"
+file /w/19/a.cel "1"
+$ check /w/19/a.cel
+! /w/19/a.cel: /w/19/cel.yaml: invalid extension "network" version: strconv.ParseUint: parsing "x": invalid syntax
+? 2
+file /w/20/cel.yaml "#! comprehensions\nvariables: a\ncontainer: .a\n"
+file /w/20/a.cel "1"
+$ check /w/20/a.cel
+! /w/20/a.cel: /w/20/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!str `a` into []*env.Variable
+? 2
+file /w/21/cel.yaml "#! cel.lib.ext.math cel.lib.ext.math\nstuff: [&"
+file /w/21/a.cel "1"
+$ check /w/21/a.cel
+! /w/21/a.cel: /w/21/cel.yaml: yaml: line 2: did not find expected alphabetic or numeric character
+? 2
+file /w/22/cel.yaml "context_variable: {type: google.protobuf.Any}\n"
+file /w/22/a.cel "1"
+$ check /w/22/a.cel
+! /w/22/a.cel: unsupported context type: *errors.errorString
+? 2
+file /w/23/cel.yaml "#! cel.lib.ext.security.hmac\nvalidators:\n- null\n"
+file /w/23/a.cel "1"
+$ check /w/23/a.cel
+! /w/23/a.cel: /w/23/cel.yaml: invalid validator: nil
+? 2
+file /w/24/cel.yaml "variables:\n- {name: x, type: ~A, description: 1}\n"
+file /w/24/a.cel "1"
+$ check /w/24/a.cel
+! /w/24/a.cel: /w/24/cel.yaml: invalid variable "x": variables cannot be type parameters
+? 2
+file /w/25/cel.yaml "context_variable: {type: google.protobuf.BytesValue}"
+file /w/25/a.cel "1"
+$ check /w/25/a.cel
+! /w/25/a.cel: unsupported context type: []uint8
+? 2
+file /w/26/cel.yaml "context_variable: {type: google.protobuf.FloatValue}"
+file /w/26/a.cel "1"
+$ check /w/26/a.cel
+! /w/26/a.cel: unsupported context type: float64
+? 2
+file /w/27/cel.yaml "context_variable: {type: google.protobuf.Timestamp}\n"
+file /w/27/a.cel "1"
+$ check /w/27/a.cel
+! /w/27/a.cel: unsupported context type: time.Time
+? 2
+file /w/28/cel.yaml "context_variable: {type: google.protobuf.StringValue}"
+file /w/28/a.cel "1"
+$ check /w/28/a.cel
+! /w/28/a.cel: unsupported context type: string
+? 2
+file /w/29/cel.yaml "imports:\n- {name: a b.c}\n- {name: é.b}\n- {name: x.v1}\n"
+file /w/29/a.cel "1"
+$ check /w/29/a.cel
+! /w/29/a.cel: invalid qualified name: a b.c, wanted name of the form 'qualified.name'
+? 2
+file /w/30/cel.yaml "variables:\n- {<<: {}}\nimports:\n- {name: acme.v1.User}\n"
+file /w/30/a.cel "1"
+$ check /w/30/a.cel
+! /w/30/a.cel: /w/30/cel.yaml: invalid variable: missing variable name
+? 2
+file /w/31/cel.yaml "extensions:\n- {name: hmac}\n- {name: regex, version: 1}\n"
+file /w/31/a.cel "1"
+$ check /w/31/a.cel
+! /w/31/a.cel: regex library requires the optional library
+? 2
+file /w/32/cel.yaml "container: null\nvalidators:\n- {name: cel.validator.nope}\n"
+file /w/32/a.cel "1"
+$ check /w/32/a.cel
+! /w/32/a.cel: unknown CEL validator "cel.validator.nope"
+? 2
+file /w/33/cel.yaml "#! math\nfunctions:\n- {name: f, overloads: []}\ncontainer: x\n"
+file /w/33/a.cel "1"
+$ check /w/33/a.cel
+! /w/33/a.cel: /w/33/cel.yaml: invalid function "f": missing overloads
+? 2
+file /w/34/cel.yaml "#! protos\nextensions:\n- {name: math, version: 4}\nlimits: 1\n"
+file /w/34/a.cel "1"
+$ check /w/34/a.cel
+! /w/34/a.cel: /w/34/cel.yaml: yaml: unmarshal errors:
+!   line 4: cannot unmarshal !!int `1` into []*env.Limit
+? 2
+file /w/35/cel.yaml "extensions:\n- {name: cel.lib.ext.security.jwt, version: 0}\n"
+file /w/35/a.cel "1"
+$ check /w/35/a.cel
+! /w/35/a.cel: unknown CEL extension "cel.lib.ext.security.jwt" (available: bindings, comprehensions, encoders, hmac, jwt, lists, math, network, optional, protos, regex, sets, strings)
+? 2
+file /w/36/cel.yaml "features:\n- {name: cel.feature.json_field_names, enabled: 1}\n"
+file /w/36/a.cel "1"
+$ check /w/36/a.cel
+! /w/36/a.cel: /w/36/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!int `1` into bool
+? 2
+file /w/37/cel.yaml "extensions:\n- {name: \"\"}\n- strings\n- {name: cel.lib.ext.sets}\n"
+file /w/37/a.cel "1"
+$ check /w/37/a.cel
+! /w/37/a.cel: /w/37/cel.yaml: yaml: unmarshal errors:
+!   line 3: cannot unmarshal !!str `strings` into env.Extension
+? 2
+file /w/38/cel.yaml "imports:\n- {name: User}\n- {name: x.v1}\ncontext_variable: null\n"
+file /w/38/a.cel "1"
+$ check /w/38/a.cel
+! /w/38/a.cel: invalid qualified name: User, wanted name of the form 'qualified.name'
+? 2
+file /w/39/cel.yaml "variables:\n- {name: matches}\n- {name: list}\n- {name: matches}\n"
+file /w/39/a.cel "1"
+$ check /w/39/a.cel
+! /w/39/a.cel: /w/39/cel.yaml: invalid variable "matches": invalid type: nil
+! invalid variable "list": invalid type: nil
+! invalid variable "matches": invalid type: nil
+? 2
+file /w/40/cel.yaml "limits:\n- {name: cel.limit.regex_program_size, value: -5}\n- {}\n"
+file /w/40/a.cel "1"
+$ check /w/40/a.cel
+! /w/40/a.cel: /w/40/cel.yaml: invalid limit: missing name
+? 2
+file /w/41/cel.yaml "#! lists\nimports:\n- {name: a.x}\n- {name: .a.b}\n- {name: acme.v1}\n"
+file /w/41/a.cel "1"
+$ check /w/41/a.cel
+! /w/41/a.cel: qualified name must not begin with a leading '.': .a.b
+? 2
+file /w/42/cel.yaml "features:\n- {name: cel.feature.json_field_names, enabled: maybe}\n"
+file /w/42/a.cel "1"
+$ check /w/42/a.cel
+! /w/42/a.cel: /w/42/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!str `maybe` into bool
+? 2
+file /w/43/cel.yaml "validators:\n- {config: {limit: 1}}\n- {name: cel.validator.timestamp}\n"
+file /w/43/a.cel "1"
+$ check /w/43/a.cel
+! /w/43/a.cel: /w/43/cel.yaml: invalid validator: missing name
+? 2
+file /w/44/cel.yaml "#! regex bindings\nimports:\n- {name: null}\n- {name: ''}\n- {name: User}\n"
+file /w/44/a.cel "1"
+$ check /w/44/a.cel
+! /w/44/a.cel: /w/44/cel.yaml: invalid import: missing type name
+! invalid import: missing type name
+? 2
+file /w/45/cel.yaml "extensions:\n- null\n- {name: lists}\n- {name: cel.lib.ext.cel.bindings}\n"
+file /w/45/a.cel "1"
+$ check /w/45/a.cel
+! /w/45/a.cel: /w/45/cel.yaml: invalid extension: nil
+? 2
+file /w/46/cel.yaml "imports:\n- {name: x.v1}\n- {name: google.protobuf.Any}\n- {name: acme.v1}\n"
+file /w/46/a.cel "1"
+$ check /w/46/a.cel
+! /w/46/a.cel: abbreviation collides with existing reference: name=acme.v1, abbreviation=v1, existing=x.v1
+? 2
+file /w/47/cel.yaml "extensions: {}\nvariables:\n- {name: _, type: 3, type_name: any, params: []}\n"
+file /w/47/a.cel "1"
+$ check /w/47/a.cel
+! /w/47/a.cel: /w/47/cel.yaml: failed to parse type "3": identifier is expected, but '3' was found at position 0
+? 2
+file /w/48/cel.yaml "validators:\n- {name: cel.validator.regex_program_size_limit, config: null}\n"
+file /w/48/a.cel "1"
+$ check /w/48/a.cel
+! /w/48/a.cel: invalid validator: cel.validator.regex_program_size_limit missing limit
+? 2
+file /w/49/cel.yaml "extensions:\n- {name: nope, version: \"1\"}\n- {name: jwt, version: 4294967296}\n"
+file /w/49/a.cel "1"
+$ check /w/49/a.cel
+! /w/49/a.cel: /w/49/cel.yaml: invalid extension "jwt" version: strconv.ParseUint: parsing "4294967296": value out of range
+? 2
+file /w/50/cel.yaml "validators:\n- {name: cel.validator.bind_nesting_limit, config: {limit: 0}}\nfea"
+file /w/50/a.cel "1"
+$ check /w/50/a.cel
+! /w/50/a.cel: /w/50/cel.yaml: yaml: line 3: could not find expected ':'
+? 2
+file /w/51/cel.yaml "validators:\n- {name: cel.validator.comprehension_nesting_limit, config: {}}\n- a\n"
+file /w/51/a.cel "1"
+$ check /w/51/a.cel
+! /w/51/a.cel: /w/51/cel.yaml: yaml: unmarshal errors:
+!   line 3: cannot unmarshal !!str `a` into env.internalValidator
+? 2
+file /w/52/cel.yaml "extensions:\n- {name: math, version: -1}\n- {name: regex}\n- {name: jwt, version: -1}\n"
+file /w/52/a.cel "1"
+$ check /w/52/a.cel
+! /w/52/a.cel: /w/52/cel.yaml: invalid extension "math" version: strconv.ParseUint: parsing "-1": invalid syntax
+! invalid extension "jwt" version: strconv.ParseUint: parsing "-1": invalid syntax
+? 2
+file /w/53/cel.yaml "variables:\n- {name: list, type: !!int a}\n- {name: 'é', type: null, description: 1}\n"
+file /w/53/a.cel "1"
+$ check /w/53/a.cel
+! /w/53/a.cel: /w/53/cel.yaml: unsupported type description encoding: yaml: cannot decode !!str `a` as a !!int
+? 2
+file /w/54/cel.yaml "extensions:\n- null\n- {name: \"\"}\n- {name: cel.lib.ext.cel.bindings, version: latest}\n"
+file /w/54/a.cel "1"
+$ check /w/54/a.cel
+! /w/54/a.cel: /w/54/cel.yaml: invalid extension: nil
+! invalid extension: missing name
+? 2
+file /w/55/cel.yaml "extensions:\n- {name: encoders}\ncontext_variable: {type: google.protobuf.Int64Value}\n"
+file /w/55/a.cel "1"
+$ check /w/55/a.cel
+! /w/55/a.cel: unsupported context type: int64
+? 2
+file /w/56/cel.yaml "features:\n- {name: cel.feature.macro_call_tracking, enabled: null}\nfunctions:\n- null\n"
+file /w/56/a.cel "1"
+$ check /w/56/a.cel
+! /w/56/a.cel: /w/56/cel.yaml: invalid function: nil
+? 2
+file /w/57/cel.yaml "variables:\n- {name: 1, type: map<list, \"1a\">}\nimports:\n- {name: google.protobuf.Any}\n"
+file /w/57/a.cel "1"
+$ check /w/57/a.cel
+! /w/57/a.cel: /w/57/cel.yaml: yaml: line 2: found character that cannot start any token
+? 2
+file /w/58/cel.yaml "variables:\n- {name: all}\n- {name: size, type: map}\n- {name: all, type: list<double>}\n"
+file /w/58/a.cel "1"
+$ check /w/58/a.cel
+! /w/58/a.cel: /w/58/cel.yaml: invalid variable "all": invalid type: nil
+! invalid variable "size": invalid type: map expects 2 parameters, got 0
+? 2
+file /w/59/cel.yaml "#! jwt cel.lib.ext.network\ncontext_variable: {type: goo}le.protobuf.FileDescriptorSet}\n"
+file /w/59/a.cel "1"
+$ check /w/59/a.cel
+! /w/59/a.cel: /w/59/cel.yaml: yaml: line 1: did not find expected key
+? 2
+file /w/60/cel.yaml "context_variable: {type: google.protobuf.Struct}\nvariables:\n- {name: 'é', description: d}\n"
+file /w/60/a.cel "1"
+$ check /w/60/a.cel
+! /w/60/a.cel: /w/60/cel.yaml: invalid config: either context variable or variables may be set, but not both
+! invalid variable "é": invalid type: nil
+? 2
+file /w/61/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &li# {limit: 3}, &r [1]]\n"
+file /w/61/a.cel "1"
+$ check /w/61/a.cel
+! /w/61/a.cel: /w/61/cel.yaml: yaml: did not find expected alphabetic or numeric character
+? 2
+file /w/62/cel.yaml "imports:\n- {name: ''}\n- {name: a b.c}\n- {name: x.v1}\nextensions:\n- {name: lists, version: x}\n"
+file /w/62/a.cel "1"
+$ check /w/62/a.cel
+! /w/62/a.cel: /w/62/cel.yaml: invalid import: missing type name
+! invalid extension "lists" version: strconv.ParseUint: parsing "x": invalid syntax
+? 2
+file /w/63/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t &a nt, &lim {limit: 3}, &r [1]]\n"
+file /w/63/a.cel "1"
+$ check /w/63/a.cel
+! /w/63/a.cel: /w/63/cel.yaml: yaml: did not find expected ',' or ']'
+? 2
+file /w/64/cel.yaml "variables:\n- {name: a.b, type: {}}\n- {name: x, type: int, <<: {}}\nextensions:\n- {name: null}\n"
+file /w/64/a.cel "1"
+$ check /w/64/a.cel
+! /w/64/a.cel: /w/64/cel.yaml: invalid extension: missing name
+! invalid variable "a.b": invalid type: missing type name
+? 2
+file /w/65/cel.yaml "extensions:\n- {name: cel.lib.ext.strings}\n- {name: \"\"}\n- {name: comprehensions, version: 1.0}\n"
+file /w/65/a.cel "1"
+$ check /w/65/a.cel
+! /w/65/a.cel: /w/65/cel.yaml: invalid extension: missing name
+! invalid extension "comprehensions" version: strconv.ParseUint: parsing "1.0": invalid syntax
+? 2
+file /w/66/cel.yaml "validators:\n- {name: cel.validator.timestamp}\nvariables:\n- {<<: {}}\n- {name: int, type: list}\n"
+file /w/66/a.cel "1"
+$ check /w/66/a.cel
+! /w/66/a.cel: /w/66/cel.yaml: invalid variable: missing variable name
+! invalid variable "int": invalid type: list expects 1 parameter, got 0
+? 2
+file /w/67/cel.yaml "- ! cel.lib.ext.math cel.lib.ext.encoders\nextensions:\n- {name: null}\n- {name: cel.lib.optional}\n"
+file /w/67/a.cel "1"
+$ check /w/67/a.cel
+! /w/67/a.cel: /w/67/cel.yaml: yaml: line 1: did not find expected '-' indicator
+? 2
+file /w/68/cel.yaml "imports:\n- {name: a.}\nfeatures:\n- null\n- {name: cel.feature.macro_call_tracking, enabled: true}\n"
+file /w/68/a.cel "1"
+$ check /w/68/a.cel
+! /w/68/a.cel: /w/68/cel.yaml: invalid feature: nil
+? 2
+file /w/69/cel.yaml "variables:\n- {name: _, type: .acme.v1.User}\nlimits:\n- {name: cel.limit.max_ast_depth, value: 300}\n"
+file /w/69/a.cel "1"
+$ check /w/69/a.cel
+! /w/69/a.cel: invalid variable "_": undefined type name: ".acme.v1.User"
+? 2
+file /w/70/cel.yaml "stuff: [&m {name: merged, type: tring, description: md}, &t int, &lim {limit: 3}, &r [1]]\nfunctions: 1\n"
+file /w/70/a.cel "1"
+$ check /w/70/a.cel
+! /w/70/a.cel: /w/70/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!int `1` into []*env.Function
+? 2
+file /w/71/cel.yaml "validators:\n- {name: cel.validator.bind_nesting_limit, config: null}\n- {name: cel.validator.timestamp}\n"
+file /w/71/a.cel "1"
+$ check /w/71/a.cel
+! /w/71/a.cel: invalid validator: cel.validator.bind_nesting_limit missing limit
+? 2
+file /w/72/cel.yaml "variables:\n- {name: null}\n- {name: matches}\n- {name: true, type: duration, description: [a]}\n- {<<: 1}\n"
+file /w/72/a.cel "1"
+$ check /w/72/a.cel
+! /w/72/a.cel: /w/72/cel.yaml: yaml: map merge requires map or sequence of maps as the value
+? 2
+file /w/73/cel.yaml "#! comprehensions\nimports:\n- {name: ''}\n- {name: a.}\nstdlib: {include_macros: [a], exclude_macros: [b]}\n"
+file /w/73/a.cel "1"
+$ check /w/73/a.cel
+! /w/73/a.cel: /w/73/cel.yaml: invalid import: missing type name
+! invalid subset: cannot both include and exclude macros
+? 2
+file /w/74/cel.yaml "validators:\n- {name: cel.validator.regex_program_size_limit, config: {? [a] : 1, limit: 1}}\nlimits:\n- a\n"
+file /w/74/a.cel "1"
+$ check /w/74/a.cel
+! /w/74/a.cel: /w/74/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!seq into string
+!   line 4: cannot unmarshal !!str `a` into env.Limit
+? 2
+file /w/75/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nfeatures:\n- {}\n"
+file /w/75/a.cel "1"
+$ check /w/75/a.cel
+! /w/75/a.cel: /w/75/cel.yaml: invalid feature: missing name
+? 2
+file /w/76/cel.yaml "variables:\n- {name: \"\", type: duration}\n- {name: a.b, type: any}\n- {name: has, description: \"two\\nlines\"}\n"
+file /w/76/a.cel "1"
+$ check /w/76/a.cel
+! /w/76/a.cel: /w/76/cel.yaml: invalid variable: missing variable name
+! invalid variable "has": invalid type: nil
+? 2
+file /w/77/cel.yaml "functions:\n- {name: user, overloads: [just_id]}\ncontext_variable: {type: nope, type_name: acme.v1.Address}\n"
+file /w/77/a.cel "1"
+$ check /w/77/a.cel
+! /w/77/a.cel: /w/77/cel.yaml: invalid function "user": invalid overload "just_id" return: invalid type: nil
+? 2
+file /w/78/cel.yaml "container: null\nvariables:\n- {name: null, type: null}\n- {name: y, type: google.protobuf.Any}\nlimits:\n- null\n"
+file /w/78/a.cel "1"
+$ check /w/78/a.cel
+! /w/78/a.cel: /w/78/cel.yaml: invalid variable: missing variable name
+! invalid limit: nil
+? 2
+file /w/79/cel.yaml "limits:\n- {name: cel.limit.max_ast_depth, value: -1}\n- {name: cel.limit.parse_recursion_depth, value: 30}\n- a\n"
+file /w/79/a.cel "1"
+$ check /w/79/a.cel
+! /w/79/a.cel: /w/79/cel.yaml: yaml: unmarshal errors:
+!   line 4: cannot unmarshal !!str `a` into env.Limit
+? 2
+file /w/80/cel.yaml "#! cel.lib.ext.cel.bindings\nfunctions:\n- {}\ncontainer: x\nextensions:\n- {name: nope}\n- {name: cel.lib.ext.sets}\n"
+file /w/80/a.cel "1"
+$ check /w/80/a.cel
+! /w/80/a.cel: /w/80/cel.yaml: invalid function: missing function name
+? 2
+file /w/81/cel.yaml "#! cel.lib.optional\ncontainer: null\nvariables:\n- {name: all, type: map<any, uint>, description: d}\n- {name: _}\n"
+file /w/81/a.cel "1"
+$ check /w/81/a.cel
+! /w/81/a.cel: /w/81/cel.yaml: failed to parse type "map<any": expected ',' or '>' at position 7
+? 2
+file /w/82/cel.yaml "extensions:\n- {name: network}\nvalidators:\n- {name: cel.validator.comprehension_nesting_limit, config: {<<: {}}}\n"
+file /w/82/a.cel "1"
+$ check /w/82/a.cel
+! /w/82/a.cel: invalid validator: cel.validator.comprehension_nesting_limit missing limit
+? 2
+file /w/83/cel.yaml "#! cel.lib.ext.strings strings\ncontext_variable: {type_name: acme.v1.User}\nvariables:\n- {name: y, type: jwt.Token}\n"
+file /w/83/a.cel "1"
+$ check /w/83/a.cel
+! /w/83/a.cel: /w/83/cel.yaml: invalid config: either context variable or variables may be set, but not both
+? 2
+file /w/84/cel.yaml "context_variable: {type: google.protobuf.Any}\nvariables:\n- {name: net.IP, type: acme.v1.User.Phone}\nlimits:\n- null\n"
+file /w/84/a.cel "1"
+$ check /w/84/a.cel
+! /w/84/a.cel: /w/84/cel.yaml: invalid config: either context variable or variables may be set, but not both
+! invalid limit: nil
+? 2
+file /w/85/cel.yaml "functions:\n- {name: matches, overloads: [{id: matches_string, target: type<list<int>>, args: [], return: string}]}\n"
+file /w/85/a.cel "1"
+$ check /w/85/a.cel
+! /w/85/a.cel: function declaration merge failed: overload redefinition in function. matches: matches_string has multiple definitions
+? 2
+file /w/86/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nimports:\n- {name: Use:}\n"
+file /w/86/a.cel "1"
+$ check /w/86/a.cel
+! /w/86/a.cel: invalid qualified name: Use:, wanted name of the form 'qualified.name'
+? 2
+file /w/87/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nimports: a\nlimits:\n- {}\n"
+file /w/87/a.cel "1"
+$ check /w/87/a.cel
+! /w/87/a.cel: /w/87/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!str `a` into []*env.Import
+? 2
+file /w/88/cel.yaml "validators:\n- {name: cel.validator.string_format, config: [1]}\n- {name: cel.validator.comprehension_nesting_limit}\n"
+file /w/88/a.cel "1"
+$ check /w/88/a.cel
+! /w/88/a.cel: /w/88/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!seq into map[string]interface {}
+? 2
+file /w/89/cel.yaml "validators:\n- {name: cel.validator.regex_program_size_limit, config: {limit: 9.3e18}}\n- {name: cel.validator.matches}\n"
+file /w/89/a.cel "1"
+$ check /w/89/a.cel
+! /w/89/a.cel: invalid validator: cel.validator.regex_program_size_limit, limit value is not a whole number: 9.3e+18
+? 2
+file /w/90/cel.yaml "variables:\n- null\n- {name: ~, type: type<type>}\n- {name: a.b}\n- null\nextensions:\n- {name: \"\"}\n- {}\n- {name: encoders}\n"
+file /w/90/a.cel "1"
+$ check /w/90/a.cel
+! /w/90/a.cel: /w/90/cel.yaml: invalid extension: missing name
+! invalid extension: missing name
+! invalid variable: nil
+! invalid variable: missing variable name
+! invalid variable "a.b": invalid type: nil
+! invalid variable: nil
+? 2
+file /w/91/cel.yaml "variables:\n- {name: user, type: nope}\n- {name: \"x\", type: {}}\n- {name: x, type: google.protobuf.Struct}\ncontainer: .a\n"
+file /w/91/a.cel "1"
+$ check /w/91/a.cel
+! /w/91/a.cel: /w/91/cel.yaml: invalid variable "x": invalid type: missing type name
+? 2
+file /w/92/cel.yaml "#! cel.lib.ext.cel.bindings\ncontext_variable: {type_name: acme.v1.User}\ncontainer: .a\nvariables:\n- {name: x, type: ~A}\n"
+file /w/92/a.cel "1"
+$ check /w/92/a.cel
+! /w/92/a.cel: /w/92/cel.yaml: invalid config: either context variable or variables may be set, but not both
+! invalid variable "x": variables cannot be type parameters
+? 2
+file /w/93/cel.yaml "container: acme.v1.User\nvariables:\n- {name: f, type: type<.acme.v1.User>}\n- :name: g, type: google.protobuf.Timestamp}\n"
+file /w/93/a.cel "1"
+$ check /w/93/a.cel
+! /w/93/a.cel: /w/93/cel.yaml: yaml: line 4: mapping values are not allowed in this context
+? 2
+file /w/94/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nextensions: {}\ncontainer: ''\n"
+file /w/94/a.cel "1"
+$ check /w/94/a.cel
+! /w/94/a.cel: /w/94/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!map into []*env.Extension
+? 2
+file /w/95/cel.yaml "name: null\ncontainer: .a\nlimits:\n- {name: cel.limit.parse_recursion_depth, value: 3}\n- {name: cel.limit.nope, value: 30}\n"
+file /w/95/a.cel "1"
+$ check /w/95/a.cel
+! /w/95/a.cel: /w/95/cel.yaml: unknown CEL limit "cel.limit.nope"
+? 2
+file /w/96/cel.yaml "extensions:\n- {}\n- {name: cel.lib.ext.network, version: -1}\n- {name: cel.lib.ext.lists, version: 99999999999999999999999}\n"
+file /w/96/a.cel "1"
+$ check /w/96/a.cel
+! /w/96/a.cel: /w/96/cel.yaml: invalid extension: missing name
+! invalid extension "cel.lib.ext.network" version: strconv.ParseUint: parsing "-1": invalid syntax
+! invalid extension "cel.lib.ext.lists" version: strconv.ParseUint: parsing "99999999999999999999999": value out of range
+? 2
+file /w/97/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\ncontainer: null\nvalidators: {}\n"
+file /w/97/a.cel "1"
+$ check /w/97/a.cel
+! /w/97/a.cel: /w/97/cel.yaml: yaml: unmarshal errors:
+!   line 3: cannot unmarshal !!map into []*env.Validator
+? 2
+file /w/98/cel.yaml "functions:\n- {name: strings, overloads: [just_id, {id: a, target: {type_name: int, type_name: a}, args: [], return: int}]}\n"
+file /w/98/a.cel "1"
+$ check /w/98/a.cel
+! /w/98/a.cel: /w/98/cel.yaml: unsupported overload encoding: unsupported type description encoding: yaml: unmarshal errors:
+!   line 2: mapping key "type_name" already defined at line 2
+? 2
+file /w/99/cel.yaml "#! cel.lib.ext.security.jwt\nvariables: a\nimports:\n- {name: a b.c}\nextensions: a\nvalidators:\n- {name: cel.validator.matches}\n"
+file /w/99/a.cel "1"
+$ check /w/99/a.cel
+! /w/99/a.cel: /w/99/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!str `a` into []*env.Variable
+!   line 5: cannot unmarshal !!str `a` into []*env.Extension
+? 2
+file /w/100/cel.yaml "container: .a\nvariables: 1\nlimits:\n- {name: cel.limit.regex_program_size, value: no}\nimports:\n- {name: google.protobuf.Any}\n"
+file /w/100/a.cel "1"
+$ check /w/100/a.cel
+! /w/100/a.cel: /w/100/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!int `1` into []*env.Variable
+!   line 4: cannot unmarshal !!str `no` into int
+? 2
+file /w/101/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\ncontainer: acme.v1.User\nlimits:\n-"
+file /w/101/a.cel "1"
+$ check /w/101/a.cel
+! /w/101/a.cel: /w/101/cel.yaml: invalid limit: nil
+? 2
+file /w/102/cel.yaml "validators:\n- {name: cel.validator.bind_nesting_limit, config: {<<: *lim}}\n- {name: cel.validator.regex_program_size_limit}\n"
+file /w/102/a.cel "1"
+$ check /w/102/a.cel
+! /w/102/a.cel: /w/102/cel.yaml: yaml: unknown anchor 'lim' referenced
+? 2
+file /w/103/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nimports:\n- {name: a.x}\nfeatures: 1\n"
+file /w/103/a.cel "1"
+$ check /w/103/a.cel
+! /w/103/a.cel: /w/103/cel.yaml: yaml: unmarshal errors:
+!   line 4: cannot unmarshal !!int `1` into []*env.Feature
+? 2
+file /w/104/cel.yaml "name: null\nextensions:\n- {name: network}\nvariables:\n- {name: f}\n- {name: x}\n- abc\n- {name: 1, type: jwt.Token, description: d}\n"
+file /w/104/a.cel "1"
+$ check /w/104/a.cel
+! /w/104/a.cel: /w/104/cel.yaml: yaml: unmarshal errors:
+!   line 7: cannot unmarshal !!str `abc` into env.internalVariable
+? 2
+file /w/105/cel.yaml "features:\n- {name: cel.feature.macro_call_tracking, enabled: false}\nlimits:\n- {name: cel.limit.regex_program_size, value: true}\n"
+file /w/105/a.cel "1"
+$ check /w/105/a.cel
+! /w/105/a.cel: /w/105/cel.yaml: yaml: unmarshal errors:
+!   line 4: cannot unmarshal !!bool `true` into int
+? 2
+file /w/106/cel.yaml "variables:\n- {name: null}\nfunctions:\n- {name: \"x\", overloads: [{id: matches_string, args: [any, bytes], return: \"list<int,>\"}]}\n"
+file /w/106/a.cel "1"
+$ check /w/106/a.cel
+! /w/106/a.cel: /w/106/cel.yaml: unsupported overload encoding: failed to parse type "list<int,>": identifier is expected, but '>' was found at position 9
+? 2
+file /w/107/cel.yaml "variables:\n- {name: y}\n- {name: matches, type: {type_name: list, params: [google.protobuf.Any, optional_type<~ab>]}}\n- {name: g}\n"
+file /w/107/a.cel "1"
+$ check /w/107/a.cel
+! /w/107/a.cel: /w/107/cel.yaml: unsupported type description encoding: failed to parse type "optional_type<~ab>": invalid type param, must have a single alphabetic character at position 16
+? 2
+file /w/108/cel.yaml "container: acme.v1\nlimits:\n- {name: cel.limit.parse_error_recovery, value: 0}\n- {name: cel.limit.regex_program_size, value: .nan}\n"
+file /w/108/a.cel "1"
+$ check /w/108/a.cel
+! /w/108/a.cel: /w/108/cel.yaml: yaml: unmarshal errors:
+!   line 4: cannot unmarshal !!float `.nan` into int
+? 2
+file /w/109/cel.yaml "extensions:\n- {name: regex, version: 4294967295}\n- {name: bindings}\nfunctions:\n- {name: g, overloads: [{id: f_str, return: list<~1>}]}\n"
+file /w/109/a.cel "1"
+$ check /w/109/a.cel
+! /w/109/a.cel: /w/109/cel.yaml: unsupported overload encoding: failed to parse type "list<~1>": invalid type parameter identifier '1' at position 6, must be a single character from A-Z
+? 2
+file /w/110/cel.yaml "functions:\n- {name: f}\n- {name: all, overloads: [{id: add_int64, args: [{type_name: [a]}, \"\\u00e9\"], return: bool, examples: [null]}]}\n"
+file /w/110/a.cel "1"
+$ check /w/110/a.cel
+! /w/110/a.cel: /w/110/cel.yaml: unsupported overload encoding: unsupported type description encoding: yaml: unmarshal errors:
+!   line 3: cannot unmarshal !!seq into string
+? 2
+file /w/111/cel.yaml "variables:\n- null\n- {name: a.b, type: bytes, description: d}\n- {name: msg, type: duration}\nextensions:\n- {name: strings}\ncontainer: ''\n"
+file /w/111/a.cel "1"
+$ check /w/111/a.cel
+! /w/111/a.cel: /w/111/cel.yaml: invalid variable: nil
+? 2
+file /w/112/cel.yaml "container: acme\nfunctions:\n- {name: size, overloads: [null, {id: size_string, args: [{type_name: T, is_type_param: T}, \"list<int,>\"]}]}\n"
+file /w/112/a.cel "1"
+$ check /w/112/a.cel
+! /w/112/a.cel: /w/112/cel.yaml: unsupported overload encoding: unsupported type description encoding: yaml: unmarshal errors:
+!   line 3: cannot unmarshal !!str `T` into bool
+? 2
+file /w/113/cel.yaml "functions:\n- {name: g, overloads: [{id: matches_string, target: bytes, args: [], return: map<list<null>, map<type, list<null_type>>>}]}\n"
+file /w/113/a.cel "1"
+$ check /w/113/a.cel
+! /w/113/a.cel: /w/113/cel.yaml: unsupported overload encoding: failed to parse type "map<list<null>": expected ',' or '>' at position 14
+? 2
+file /w/114/cel.yaml "stuff: [&m {name: merged, type: string,- description: md}, &t int, &lim {limit: 3}, &r [1]]\ncontext_variable: {type_name: acme.v1.User}\n"
+file /w/114/a.cel "1"
+$ check /w/114/a.cel
+! /w/114/a.cel: /w/114/cel.yaml: yaml: did not find expected node content
+? 2
+file /w/115/cel.yaml "#! cel.lib.ext.security.jwt\nstuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nextensions:\n- [a]\n"
+file /w/115/a.cel "1"
+$ check /w/115/a.cel
+! /w/115/a.cel: /w/115/cel.yaml: yaml: unmarshal errors:
+!   line 4: cannot unmarshal !!seq into env.Extension
+? 2
+file /w/116/cel.yaml "variables:\n- {name: y, type: ~1}\nfunctions:\n- a\n- {name: g, description: '', overloads: [{id: x_y, target: list<list<null>>, args: []}]}\n"
+file /w/116/a.cel "1"
+$ check /w/116/a.cel
+! /w/116/a.cel: /w/116/cel.yaml: failed to parse type "~1": invalid type parameter identifier '1' at position 1, must be a single character from A-Z
+? 2
+file /w/117/cel.yaml "#! network\nimports:\n- {name: ''}\ncontainer: acme\nstdlib: {exclude_functions: [{name: a}], include_functions: [{name: b, overloads: [x]}]}\n"
+file /w/117/a.cel "1"
+$ check /w/117/a.cel
+! /w/117/a.cel: /w/117/cel.yaml: invalid import: missing type name
+! invalid subset: cannot both include and exclude functions
+? 2
+file /w/118/cel.yaml "#! regex\nstdlib: {exclude_functions: [{name: a}], include_functions: [{name: b, overloads: [x]}]}\nextensions:\n- {name: cel.lib.ext.regex}\n"
+file /w/118/a.cel "1"
+$ check /w/118/a.cel
+! /w/118/a.cel: /w/118/cel.yaml: invalid subset: cannot both include and exclude functions
+? 2
+file /w/119/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nimports:\n- {name: acme.v1.User}}- {name: x.v1}\n"
+file /w/119/a.cel "1"
+$ check /w/119/a.cel
+! /w/119/a.cel: /w/119/cel.yaml: yaml: line 3: block sequence entries are not allowed in this context
+? 2
+file /w/120/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nvariables:\n- {name: true, type: optional_type}\n"
+file /w/120/a.cel "1"
+$ check /w/120/a.cel
+! /w/120/a.cel: /w/120/cel.yaml: invalid variable "true": invalid type: optional_type expects 1 parameter, got 0
+? 2
+file /w/121/cel.yaml "validators:\n- {name: cel.validator.timestamp}\n- {name: cel.validator.regex_program_size_limit, config: {? [a] : 1, limit: 1}}\nfeatures: a\n"
+file /w/121/a.cel "1"
+$ check /w/121/a.cel
+! /w/121/a.cel: /w/121/cel.yaml: yaml: unmarshal errors:
+!   line 3: cannot unmarshal !!seq into string
+!   line 4: cannot unmarshal !!str `a` into []*env.Feature
+? 2
+file /w/122/cel.yaml "imports:\n- {name: User}\n- {name: acme.v1.Address}\nfunctions:\n- {name: y, description: doc, overloads: [{id: x_y, args: [], return: list}]}\n"
+file /w/122/a.cel "1"
+$ check /w/122/a.cel
+! /w/122/a.cel: /w/122/cel.yaml: invalid function "y": invalid overload "x_y" return: invalid type: list expects 1 parameter, got 0
+? 2
+file /w/123/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nimports:\n- {name: ''}\nextensions:\n- {version: 1}\n"
+file /w/123/a.cel "1"
+$ check /w/123/a.cel
+! /w/123/a.cel: /w/123/cel.yaml: invalid import: missing type name
+! invalid extension: missing name
+? 2
+file /w/124/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nstdlib: {include_macros: [a], exclude_macros: [b]}\n"
+file /w/124/a.cel "1"
+$ check /w/124/a.cel
+! /w/124/a.cel: /w/124/cel.yaml: invalid subset: cannot both include and exclude macros
+? 2
+file /w/125/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nvariables:\n- [a]\n- {name: type}\ncon#ainer: acme.v1\n"
+file /w/125/a.cel "1"
+$ check /w/125/a.cel
+! /w/125/a.cel: /w/125/cel.yaml: yaml: unmarshal errors:
+!   line 3: cannot unmarshal !!seq into env.internalVariable
+? 2
+file /w/126/cel.yaml "variables:\n- null\n- {name: net.IP, type: {type_name: int, params: [bytes]}, description: d}\n- {name: x, type: acme.v1.User}\n- {name: matches}\n"
+file /w/126/a.cel "1"
+$ check /w/126/a.cel
+! /w/126/a.cel: /w/126/cel.yaml: invalid variable: nil
+! invalid variable "matches": invalid type: nil
+? 2
+file /w/127/cel.yaml "features:\n- {name: cel.feature.cross_type_numeric_comparisons, enabled: maybe}\n- {name: cel.feature.cross_type_numeric_comparisons, enabled: 1}\n"
+file /w/127/a.cel "1"
+$ check /w/127/a.cel
+! /w/127/a.cel: /w/127/cel.yaml: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!str `maybe` into bool
+!   line 3: cannot unmarshal !!int `1` into bool
+? 2
+file /w/128/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nextensions:\n- {name: null}\n- {name: \"\"}\ncontainer: x\n"
+file /w/128/a.cel "1"
+$ check /w/128/a.cel
+! /w/128/a.cel: /w/128/cel.yaml: invalid extension: missing name
+! invalid extension: missing name
+? 2
+file /w/129/cel.yaml "name: [a]\nvalidators:\n- {name: cel.validator.timestamp}\ncontainer: ''\nfeatures:\n- {name: cel.feature.cross_type_numeric_comparisons, enabled: 1}\n"
+file /w/129/a.cel "1"
+$ check /w/129/a.cel
+! /w/129/a.cel: /w/129/cel.yaml: yaml: unmarshal errors:
+!   line 1: cannot unmarshal !!seq into string
+!   line 6: cannot unmarshal !!int `1` into bool
+? 2
+file /w/130/cel.yaml "container: acme.v1.User\nvariables:\n- {name: int, type: jwt.Token, description: [a]}\n- {name: ~, type: \"a b\", type_name: bool_wrapper, params: []}\n"
+file /w/130/a.cel "1"
+$ check /w/130/a.cel
+! /w/130/a.cel: /w/130/cel.yaml: unexpected character 'b' at position 2 in "a b"
+? 2
+file /w/131/cel.yaml "functions:\n- {name: matches, overloads: [{id: size_int, args: [uint], return: [int], examples: [1, [a]]}, {id: a, args: [timestamp], return: 3}]}\n"
+file /w/131/a.cel "1"
+$ check /w/131/a.cel
+! /w/131/a.cel: /w/131/cel.yaml: unsupported overload encoding: unsupported type description encoding: yaml: unmarshal errors:
+!   line 2: cannot unmarshal !!seq into env.internalTypeDesc
+? 2
+file /w/132/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\ncontainer: acme.v1\nvariables:\n- {name: 'é', type: map}\n"
+file /w/132/a.cel "1"
+$ check /w/132/a.cel
+! /w/132/a.cel: /w/132/cel.yaml: invalid variable "é": invalid type: map expects 2 parameters, got 0
+? 2
+file /w/133/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nextensions:\n- {name: cel.lib.ext.encoders}\nfunctions: {}\n"
+file /w/133/a.cel "1"
+$ check /w/133/a.cel
+! /w/133/a.cel: /w/133/cel.yaml: yaml: unmarshal errors:
+!   line 4: cannot unmarshal !!map into []*env.Function
+? 2
+file /w/134/cel.yaml "#! sets\nvariables:\n- {name: int, type: {type_name: string, params: [list<jwt.Token<map<google.protobuf.Timestamp, bool_wrapper>>>, nope]}}\ncontainer: x\n"
+file /w/134/a.cel "1"
+$ check /w/134/a.cel
+! /w/134/a.cel: /w/134/cel.yaml: unsupported type description encoding: failed to parse type "list<jwt.Token<map<google.protobuf.Timestamp": expected ',' or '>' at position 44
+? 2
+file /w/135/cel.yaml "stuff: [&m {name: merged, type: string, description: md}, &t int, &lim {limit: 3}, &r [1]]\nimports:\n- {name: acme.v1.Address}\n- {name: acme.v1.Address}\n"
+file /w/135/a.cel "1"
+$ check /w/135/a.cel
+! /w/135/a.cel: abbreviation collides with existing reference: name=acme.v1.Address, abbreviation=Address, existing=acme.v1.Address
+? 2
+file /w/136/cel.yaml "functions:\n- {name: x, overloads: [{id: 12, target: type, args: [], return: {type_name: T, is_type_param: false}}]}\nimports:\n- {name: x.v1}\n- {name: x.v1}\n"
+file /w/136/a.cel "1"
+$ check /w/136/a.cel
+! /w/136/a.cel: invalid function "x": undefined type name: "T"
+? 2
+file /w/137/cel.yaml "variables:\n- {name: msg, type: optional_type, description: [a]}\n- {name: int}\n- {name: _, type: {type_name: uint, params: [\"\\u00e9\", type]}}\ncontainer: ''\n"
+file /w/137/a.cel "1"
+$ check /w/137/a.cel
+! /w/137/a.cel: /w/137/cel.yaml: unsupported type description encoding: failed to parse type "é": identifier is expected, but 'Ã' was found at position 0
+? 2
+file /w/138/cel.yaml "name: [a]\nvalidators:\n- {name: cel.validator.nope}\n- {name: cel.validator.regex_program_size_limit, config: {? [a] : 1, limit: 1}}\nimports:\n- {name: a b.c}\n"
+file /w/138/a.cel "1"
+$ check /w/138/a.cel
+! /w/138/a.cel: /w/138/cel.yaml: yaml: unmarshal errors:
+!   line 1: cannot unmarshal !!seq into string
+!   line 4: cannot unmarshal !!seq into string
+? 2
+file /w/139/cel.yaml "container: x\nvariables:\n- {name: 'é', type: timestamp}\n- {name: x, type: ~T}\nextensions:\n- {name: cel.lib.ext.cel.bindings, version: 99999999999999999999999}\n"
+file /w/139/a.cel "1"
+$ check /w/139/a.cel
+! /w/139/a.cel: /w/139/cel.yaml: invalid extension "cel.lib.ext.cel.bindings" version: strconv.ParseUint: parsing "99999999999999999999999": value out of range
+! invalid variable "x": variables cannot be type parameters
+? 2

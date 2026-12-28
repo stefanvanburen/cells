@@ -1,0 +1,626 @@
+namespace cells.server
+
+/// An open document.
+priv struct File {
+    uri: str
+    version: i64
+    text: str
+    /// What was read of it, against the environment of that number.
+    document: Option<cells.Document> = .None
+    read_for: u64 = 0
+}
+
+/// The environment for a configuration, or why there is none.
+priv struct Cached {
+    config_path: str
+    /// What the files it was built from looked like.
+    stamp: str
+    environment: Option<cells.Environment> = .None
+    problem: str = ""
+    /// Tells environments apart, also those for the same configuration.
+    id: u64
+}
+
+priv struct Server {
+    /// The options the server was started with, and those the client changed.
+    given: cells.Options
+    options: cells.Options
+    parser: cel.syntax.Parser
+    catalog: cells.Catalog
+    files: Vec<File> = []
+    cache: Vec<Cached> = []
+    next_id: u64 = 1
+    /// Whether an environment was replaced since the client was last told.
+    is_stale: bool = false
+    is_initialized: bool = false
+    is_shut_down: bool = false
+    /// Whether the client asks for diagnostics rather than being sent them.
+    pulls_diagnostics: bool = false
+    has_label_details: bool = false
+    /// Whether the client can show the `.proto` files the server writes.
+    shows_protos: bool = false
+    /// The requests that make the client ask again for what it has.
+    refreshes: Vec<str> = []
+    watches_files: bool = false
+    /// Whether it watches files outside of the workspace too.
+    watches_anywhere: bool = false
+    /// The URIs of the `.proto` files the client was sent.
+    served: Vec<str> = []
+}
+
+/// An answer to a request that is an error, by the codes of JSON-RPC.
+priv struct Rejected { code: i64, message: str }
+
+priv const PARSE_ERROR: i64 = -32700
+priv const INVALID_REQUEST: i64 = -32600
+priv const METHOD_NOT_FOUND: i64 = -32601
+priv const INVALID_PARAMS: i64 = -32602
+priv const NOT_INITIALIZED: i64 = -32002
+priv const REQUEST_FAILED: i64 = 0
+
+priv fn rejected(code: i64, message: str) -> Rejected { Rejected { code, message: message.clone() } }
+
+priv fn send(message: std.json.Value) needs { std.sys.Stdio } {
+    let body = std.json.Value.encode(message)
+    // A client that is gone also ends the input, and with it the session.
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body")) catch { _ => false }
+}
+
+priv fn notify(method: str, move params: std.json.Value) needs { std.sys.Stdio } {
+    send(cells.lsp.object([("jsonrpc", cells.lsp.text("2.0")), ("method", cells.lsp.text(method)), ("params", params)]))
+}
+
+/// Sends a request to the client. No answer to one matters.
+priv fn Server.request(mut s: Server, method: str, params: Option<std.json.Value>) needs { std.sys.Stdio } {
+    let message = [
+        ("jsonrpc", cells.lsp.text("2.0")), ("id", cells.lsp.number(s.next_id)), ("method", cells.lsp.text(method))
+    ].to_vec()
+    if params is .Some(p) { message.push(("params", p.clone())) }
+    s.next_id += 1
+    send(cells.lsp.object(message))
+}
+
+/// What the files that an environment is built from look like. One that cannot
+/// be looked at is like no other, so that it matters when that changes.
+priv fn Server.stamp(s: Server, config_path: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    let paths = [config_path.clone()].to_vec()
+    for path in s.options.descriptor_sets { paths.push(path.clone()) }
+    for path in paths {
+        let own = try {
+            let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+            "${stat.modified} ${stat.len};"
+        } catch { _ => "-;" }
+        out.push(own)
+    }
+    out
+}
+
+/// Finds the environment for a configuration in the cache. It is built if there
+/// is none, if building it failed, or if a file it was built from changed.
+priv fn Server.environment(mut s: Server, config_path: str) -> u64 needs { std.sys.Fs } {
+    let stamp = s.stamp(config_path)
+    let at = s.cache.len()
+    for i in 0..s.cache.len() {
+        if s.cache[i].config_path == config_path { at = i }
+    }
+    if at < s.cache.len() && s.cache[at].stamp == stamp && s.cache[at].environment.is_some() { return at }
+    let options = s.options.clone()
+    options.config_path = config_path.clone()
+    let built = Cached { config_path: config_path.clone(), stamp, id: s.next_id }
+    s.next_id += 1
+    let result: Result<cells.Environment, cells.Unusable> = try cells.load(options)
+    match result {
+        .Ok(e) => built.environment = .Some(e)
+        .Err(e) => built.problem = e.message
+    }
+    if at == s.cache.len() {
+        s.cache.push(built)
+    } else {
+        if built.environment.is_some() || s.cache[at].environment.is_some() { s.is_stale = true }
+        s.cache[at] = built
+    }
+    at
+}
+
+/// The configuration for a document: the one named by the options, or else the
+/// nearest above it. One that is not a file has none of the latter.
+priv fn Server.config_path(s: Server, uri: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if !s.options.config_path.is_empty() { return s.options.config_path.clone() }
+    let path = cells.file_path(uri) ?? return ""
+    cells.find_config(cells.directory_of(path))
+}
+
+priv fn Server.file(s: Server, uri: str) -> Option<u64> { s.files.find_index({ f => f.uri == uri }) }
+
+/// Reads an open document if that was not done yet, and gives the place of its
+/// environment in the cache, if there is one.
+priv fn Server.read(mut s: Server, file: u64) -> Option<u64> needs { std.sys.Fs, std.sys.Env } {
+    let config_path = s.config_path(s.files[file].uri)
+    let at = s.environment(config_path)
+    let id = s.cache[at].id
+    if s.cache[at].environment is .Some(e) {
+        if s.files[file].document.is_none() || s.files[file].read_for != id {
+            let d = cells.Document.read(mut s.parser, e.env, s.files[file].text.clone())
+            s.files[file].document = .Some(d)
+            s.files[file].read_for = id
+        }
+        return .Some(at)
+    }
+    .None
+}
+
+/// The diagnostics of an open document. If its configuration cannot be used,
+/// that is the one there is, as an editor would not show it otherwise.
+priv fn Server.diagnose(mut s: Server, file: u64) -> Vec<cells.Diagnostic> needs { std.sys.Fs, std.sys.Env } {
+    let at = s.read(file) ?? {
+        let config_path = s.config_path(s.files[file].uri)
+        let failed = s.environment(config_path)
+        return [cells.Diagnostic { range: cells.Range {}, severity: .Error, message: s.cache[failed].problem.clone() }]
+    }
+    if s.cache[at].environment is .Some(e) && s.files[file].document is .Some(d) { return cells.diagnose(d, e, mut s.catalog) }
+    []
+}
+
+priv fn Server.publish(mut s: Server, file: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if s.pulls_diagnostics { return }
+    let list = s.diagnose(file)
+    notify("textDocument/publishDiagnostics", cells.lsp.object([
+        ("uri", cells.lsp.text(s.files[file].uri)), ("version", std.json.Value.from_i64(s.files[file].version))
+        ("diagnostics", cells.lsp.diagnostics(list))
+    ]))
+}
+
+/// Publishes the diagnostics of all documents, and makes the client ask again
+/// for whatever else it has that depends on an environment.
+priv fn Server.refresh(mut s: Server) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    s.is_stale = false
+    for i in 0..s.files.len() { s.publish(i) }
+    for method in s.refreshes.clone() {
+        if method == "workspace/diagnostic/refresh" && !s.pulls_diagnostics { continue }
+        s.request(method, .None)
+    }
+    for uri in s.served.clone() {
+        s.request("workspace/textDocumentContent/refresh", .Some(cells.lsp.object([("uri", cells.lsp.text(uri))])))
+    }
+}
+
+/// Frees the environments that no open document needs.
+priv fn Server.release(mut s: Server) needs { std.sys.Fs, std.sys.Env } {
+    let used = [s.options.config_path.clone()].to_vec()
+    for f in s.files { used.push(s.config_path(f.uri)) }
+    s.cache.retain({ c => used.contains(c.config_path) })
+}
+
+/// Replaces the options, if they make an environment.
+priv fn Server.configure(mut s: Server, move options: cells.Options) needs { std.sys.Fs } fails { cells.Unusable } {
+    let before = std.mem.replace(mut s.options, options)
+    let cached = std.mem.replace(mut s.cache, [])
+    let config_path = s.options.config_path.clone()
+    let at = s.environment(config_path)
+    if s.cache[at].environment.is_none() {
+        let problem = s.cache[at].problem.clone()
+        s.options = before
+        s.cache = cached
+        fail cells.Unusable { message: "failed to create CEL environment: $problem" }
+    }
+    s.is_stale = false
+}
+
+/// Reads a list of texts among the options of the client.
+priv fn text_list(options: std.json.Value, key: str) -> Option<Vec<str>> fails { Rejected } {
+    let v = cells.lsp.find(options, [key.clone()]) ?? return .None
+    let wrong = "invalid initializationOptions: \"$key\" is not a list of strings"
+    if !v.is_array() { fail rejected(REQUEST_FAILED, wrong) }
+    let out: Vec<str> = []
+    for i in 0..v.len() {
+        if v.at_view(i) is .Some(item) && item.as_str() is .Some(s) { out.push(s) } else { fail rejected(REQUEST_FAILED, wrong) }
+    }
+    .Some(out)
+}
+
+/// Applies what the client asks for when it starts a session, which goes before
+/// what the server was started with.
+priv fn Server.apply(mut s: Server, options: std.json.Value) needs { std.sys.Fs } fails { Rejected } {
+    if !options.is_object() { fail rejected(REQUEST_FAILED, "invalid initializationOptions: not an object") }
+    if cells.lsp.find(options, ["pullDiagnostics"]) is .Some(v) {
+        s.pulls_diagnostics = v.as_bool() ?? fail rejected(REQUEST_FAILED, "invalid initializationOptions: \"pullDiagnostics\" is not a boolean")
+    }
+    let extensions = text_list(options, "extensions")?
+    let sets = text_list(options, "descriptorSets")?
+    let config = cells.lsp.find(options, ["config"])
+    if extensions.is_none() && sets.is_none() && config.is_none() { return }
+    let changed = s.given.clone()
+    if extensions is .Some(x) { changed.extensions = x.clone() }
+    if sets is .Some(x) { changed.descriptor_sets = x.clone() }
+    if config is .Some(v) {
+        changed.config_path = v.as_str() ?? fail rejected(REQUEST_FAILED, "invalid initializationOptions: \"config\" is not a string")
+    }
+    s.configure(changed) catch { cells.Unusable { message } => fail rejected(REQUEST_FAILED, "invalid initializationOptions: $message") }
+}
+
+priv fn Server.initialize(mut s: Server, params: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Rejected } {
+    if cells.lsp.find(params, ["initializationOptions"]) is .Some(options) { s.apply(options)? }
+    s.has_label_details = cells.lsp.is_true(params, ["capabilities", "textDocument", "completion", "completionItem", "labelDetailsSupport"])
+    s.shows_protos = cells.lsp.find(params, ["capabilities", "workspace", "textDocumentContent"]).is_some()
+    for (key, method) in [
+        ("inlayHint", "workspace/inlayHint/refresh"), ("semanticTokens", "workspace/semanticTokens/refresh")
+        ("diagnostics", "workspace/diagnostic/refresh")
+    ] {
+        if cells.lsp.is_true(params, ["capabilities", "workspace", key.clone(), "refreshSupport"]) { s.refreshes.push(method.clone()) }
+    }
+    s.watches_files = cells.lsp.is_true(params, ["capabilities", "workspace", "didChangeWatchedFiles", "dynamicRegistration"])
+    s.watches_anywhere = cells.lsp.is_true(params, ["capabilities", "workspace", "didChangeWatchedFiles", "relativePatternSupport"])
+    s.is_initialized = true
+    cells.lsp.object([
+        ("capabilities", cells.lsp.capabilities(s.pulls_diagnostics))
+        ("serverInfo", cells.lsp.object([("name", cells.lsp.text("cells")), ("version", cells.lsp.text(cells.main.VERSION))]))
+    ])
+}
+
+/// Asks the client to tell when a file that environments are built from changes:
+/// any configuration in the workspace, and those files that the options name.
+priv fn Server.watch(mut s: Server) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if !s.watches_files { return }
+    let watchers = [cells.lsp.object([("globPattern", cells.lsp.text("**/${cells.CONFIG_NAME}"))])].to_vec()
+    let named = if s.watches_anywhere { s.options.descriptor_sets.clone() } else { [] }
+    if s.watches_anywhere && !s.options.config_path.is_empty() { named.push(s.options.config_path.clone()) }
+    for path in named {
+        let full = cells.absolute(path) ?? continue
+        let slash = full.rfind("/") ?? continue
+        let pattern = cells.lsp.object([
+            ("baseUri", cells.lsp.text(cells.file_uri(cells.directory_of(full)))), ("pattern", cells.lsp.text(full[slash + 1..full.len()].clone()))
+        ])
+        watchers.push(cells.lsp.object([("globPattern", pattern)]))
+    }
+    s.request("client/registerCapability", .Some(cells.lsp.object([("registrations", cells.lsp.list([cells.lsp.object([
+        ("id", cells.lsp.text("cells-watched-files")), ("method", cells.lsp.text("workspace/didChangeWatchedFiles"))
+        ("registerOptions", cells.lsp.object([("watchers", cells.lsp.list(watchers))]))
+    ])]))])))
+}
+
+/// The source of a file in the descriptor sets, for the client to show.
+priv fn Server.proto_text(mut s: Server, params: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Rejected } {
+    let uri = cells.lsp.find_text(params, ["uri"]) ?? fail rejected(INVALID_PARAMS, "no uri")
+    let name = cells.proto_name(uri) ?? fail rejected(INVALID_PARAMS, "$uri is not a document cells provides")
+    // They are the same in every environment.
+    let config_path = s.options.config_path.clone()
+    let at = s.environment(config_path)
+    if s.cache[at].environment is .Some(e) {
+        for f in e.protos {
+            if f.name != name { continue }
+            let own = cells.proto_uri(name)
+            if !s.served.contains(own) { s.served.push(own) }
+            let (source, _) = cells.proto_source(f)
+            return cells.lsp.object([("text", cells.lsp.text(source))])
+        }
+    }
+    fail rejected(INVALID_PARAMS, "no descriptor set describes $name")
+}
+
+/// Handles what the client tells about its documents and files.
+priv fn Server.handle(mut s: Server, method: str, params: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    match method {
+        "initialized" => return s.watch()
+        "workspace/didChangeWatchedFiles" => {
+            // A document can have another configuration now without any having
+            // changed, so everything is published again.
+            for i in 0..s.files.len() { let _ = s.read(i) }
+            return s.refresh()
+        }
+        _ => {}
+    }
+    let document = cells.lsp.find(params, ["textDocument"]) ?? return
+    let uri = cells.lsp.find(document, ["uri"]) ?? return
+    let name = uri.as_str() ?? return
+    let version = if document.get_view("version") is .Some(v) { v.as_i64() ?? 0 } else { 0 }
+    match method {
+        "textDocument/didOpen" => {
+            let text = cells.lsp.find_text(document, ["text"]) ?? return
+            let f = File { uri: name.clone(), version, text }
+            let at = s.file(name) ?? s.files.len()
+            if at < s.files.len() { s.files[at] = f } else { s.files.push(f) }
+            s.publish(at)
+        }
+        "textDocument/didChange" => {
+            let at = s.file(name) ?? return
+            s.files[at].version = version
+            // Each change is a whole text, of which clients send one.
+            if params.get_view("contentChanges") is .Some(list) && list.at_view(0) is .Some(change) {
+                if change.get_view("text") is .Some(v) && v.as_str() is .Some(text) {
+                    s.files[at].text = text
+                    s.files[at].document = .None
+                }
+            }
+            s.publish(at)
+        }
+        "textDocument/didClose" => {
+            s.files.retain({ f => f.uri != name })
+            if !s.pulls_diagnostics {
+                notify("textDocument/publishDiagnostics", cells.lsp.object([("uri", uri), ("diagnostics", cells.lsp.list([]))]))
+            }
+            s.release()
+        }
+        _ => {}
+    }
+}
+
+/// The answer to a request about a document if there is nothing to say about it.
+priv fn nothing(method: str) -> std.json.Value fails { Rejected } {
+    match method {
+        "textDocument/completion" => cells.lsp.completions([], false)
+        "textDocument/diagnostic" => cells.lsp.object([("kind", cells.lsp.text("full")), ("items", cells.lsp.list([]))])
+        "textDocument/hover" | "textDocument/signatureHelp" | "textDocument/definition" | "textDocument/rename" | "textDocument/prepareRename"
+        | "textDocument/linkedEditingRange" | "textDocument/semanticTokens/full" => std.json.Value.Null
+        "textDocument/references" | "textDocument/documentHighlight" | "textDocument/codeAction" | "textDocument/formatting"
+        | "textDocument/rangeFormatting" | "textDocument/rangesFormatting" | "textDocument/foldingRange" | "textDocument/selectionRange"
+        | "textDocument/inlayHint" => cells.lsp.list([])
+        _ => fail rejected(METHOD_NOT_FOUND, "not implemented")
+    }
+}
+
+/// The range a request is about, or that around its position.
+priv fn place(params: std.json.Value) -> cells.Range fails { Rejected } {
+    if cells.lsp.find(params, ["position"]) is .Some(v) && cells.lsp.read_position(v) is .Some(at) { return cells.Range { start: at, end: at } }
+    if cells.lsp.find(params, ["range"]) is .Some(v) && cells.lsp.read_range(v) is .Some(r) { return r }
+    fail rejected(INVALID_PARAMS, "no valid position or range")
+}
+
+/// Answers a request about a document.
+priv fn Server.answer(mut s: Server, method: str, params: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Rejected } {
+    let none = nothing(method)?
+    let uri = cells.lsp.find_text(params, ["textDocument", "uri"]) ?? fail rejected(INVALID_PARAMS, "no textDocument.uri")
+    let file = s.file(uri) ?? return none
+    let read = s.read(file)
+    if s.is_stale { s.refresh() }
+    match method {
+        "textDocument/diagnostic" => {
+            let list = s.diagnose(file)
+            return cells.lsp.object([("kind", cells.lsp.text("full")), ("items", cells.lsp.diagnostics(list))])
+        }
+        "textDocument/foldingRange" => {
+            let out: Vec<std.json.Value> = []
+            for f in cells.folds(s.files[file].text) { out.push(cells.lsp.folding_range(f)) }
+            return cells.lsp.list(out)
+        }
+        _ => {}
+    }
+    let env = read ?? return none
+    if s.cache[env].environment is .Some(e) && s.files[file].document is .Some(d) {
+        return about(mut s.parser, mut s.catalog, d, e, uri, method, params, s.has_label_details, s.shows_protos)?
+    }
+    none
+}
+
+/// Answers a request with what there is to say about a document that was read.
+priv fn about(
+    mut p: cel.syntax.Parser, mut catalog: cells.Catalog, d: cells.Document, e: cells.Environment, uri: str, method: str, params: std.json.Value
+    has_label_details: bool, shows_protos: bool
+) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Rejected } {
+    match method {
+        "textDocument/semanticTokens/full" => {
+            let data: Vec<std.json.Value> = []
+            for n in cells.semantic_tokens(d, e) { data.push(cells.lsp.number(n)) }
+            if data.is_empty() { return std.json.Value.Null }
+            return cells.lsp.object([("data", cells.lsp.list(data))])
+        }
+        "textDocument/formatting" => return format(d, .None)
+        "textDocument/rangesFormatting" => {
+            let ranges: Vec<cells.Range> = []
+            if params.get_view("ranges") is .Some(list) {
+                for i in 0..list.len() {
+                    if list.at_view(i) is .Some(v) && cells.lsp.read_range(v) is .Some(r) { ranges.push(r) }
+                }
+            }
+            return format(d, .Some(ranges))
+        }
+        "textDocument/selectionRange" => {
+            let out: Vec<std.json.Value> = []
+            if params.get_view("positions") is .Some(list) {
+                for i in 0..list.len() {
+                    if list.at_view(i) is .Some(v) && cells.lsp.read_position(v) is .Some(at) {
+                        out.push(cells.lsp.selection_range(cells.selections(d, at), at))
+                    }
+                }
+            }
+            return cells.lsp.list(out)
+        }
+        _ => {}
+    }
+    let null = std.json.Value.Null
+    let range = place(params)?
+    let at = range.start
+    match method {
+        "textDocument/hover" => {
+            let (text, on) = cells.hover(mut p, d, e, at) ?? return null
+            cells.lsp.object([("contents", cells.lsp.markdown(text)), ("range", cells.lsp.range(on))])
+        }
+        "textDocument/completion" => cells.lsp.completions(cells.complete(mut p, d, e, at), has_label_details)
+        "textDocument/signatureHelp" => cells.lsp.signature_help(cells.signature_help(d, e.env, at) ?? return null)
+        "textDocument/definition" => {
+            if cells.definition(d, e, at) is .Some(found) {
+                let target = if found.path.is_empty() { uri.clone() } else { cells.file_uri(cells.absolute(found.path) ?? found.path.clone()) }
+                return cells.lsp.list([cells.lsp.location(target, found.range)])
+            }
+            if !shows_protos { return null }
+            let found = cells.proto_definition(d, e, at) ?? return null
+            cells.lsp.list([cells.lsp.location(cells.proto_uri(found.path), found.range)])
+        }
+        "textDocument/references" => {
+            let out: Vec<std.json.Value> = []
+            for r in cells.references(d, e.env, at) { out.push(cells.lsp.location(uri, r)) }
+            cells.lsp.list(out)
+        }
+        "textDocument/documentHighlight" => {
+            let out: Vec<std.json.Value> = []
+            for (r, is_binding) in cells.highlights(d, e.env, at) {
+                out.push(cells.lsp.object([("range", cells.lsp.range(r)), ("kind", cells.lsp.number(if is_binding { 3 } else { 2 }))]))
+            }
+            cells.lsp.list(out)
+        }
+        "textDocument/linkedEditingRange" => {
+            let list = cells.bound_occurrences(d, e.env, at)
+            if list.is_empty() { return null }
+            cells.lsp.object([("ranges", cells.lsp.ranges(list)), ("wordPattern", cells.lsp.text("[_a-zA-Z][_a-zA-Z0-9]*"))])
+        }
+        "textDocument/prepareRename" => cells.lsp.range(cells.renamable(d, e.env, at) ?? return null)
+        "textDocument/rename" => {
+            let to = cells.lsp.find_text(params, ["newName"]) ?? ""
+            let list = cells.rename(mut p, d, e.env, at, to) catch { cells.Refused { message } => fail rejected(REQUEST_FAILED, message) }
+            if list.is_empty() { return null }
+            let edits: Vec<std.json.Value> = []
+            for r in list { edits.push(cells.lsp.edit(r, to)) }
+            cells.lsp.object([("changes", cells.lsp.object([(uri.clone(), cells.lsp.list(edits))]))])
+        }
+        "textDocument/rangeFormatting" => format(d, .Some([range]))
+        "textDocument/inlayHint" => {
+            let out: Vec<std.json.Value> = []
+            for h in cells.inlay_hints(d) {
+                if h.at.line >= range.start.line && h.at.line <= range.end.line { out.push(cells.lsp.inlay_hint(h)) }
+            }
+            cells.lsp.list(out)
+        }
+        _ => {
+            let out: Vec<std.json.Value> = []
+            if cells.lsp.find(params, ["context", "only"]) is .Some(only) && only.len() > 0 {
+                let is_wanted = false
+                for i in 0..only.len() { is_wanted = is_wanted || (only.at_view(i) is .Some(v) && v.as_str() == .Some("quickfix")) }
+                if !is_wanted { return cells.lsp.list([]) }
+            }
+            let config = if e.config_path.is_empty() { "" } else { cells.file_uri(cells.absolute(e.config_path) ?? e.config_path.clone()) }
+            for f in cells.fixes(cells.diagnose(d, e, mut catalog), e.config_path, range) { out.push(cells.lsp.code_action(f, uri, config)) }
+            cells.lsp.list(out)
+        }
+    }
+}
+
+/// The edits that format a document, or those of them that change something in
+/// one of the ranges. An edit is a run of lines, and all of it or nothing.
+priv fn format(d: cells.Document, within: Option<Vec<cells.Range>>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    let formatted = cells.format(d) ?? return cells.lsp.list([])
+    for (start, end, text) in cells.line_edits(d.text, formatted) {
+        let r = cells.range_at(d.text, start, end)
+        if within is .Some(ranges) && !ranges.any({ w => is_touched(r, w) }) { continue }
+        out.push(cells.lsp.edit(r, text))
+    }
+    cells.lsp.list(out)
+}
+
+/// Whether an edit changes something in a range. If one of the two is empty, it
+/// is enough for it to touch the other.
+priv fn is_touched(edit: cells.Range, r: cells.Range) -> bool {
+    if edit.start == edit.end || r.start == r.end { return !r.end.is_before(edit.start) && !edit.end.is_before(r.start) }
+    edit.start.is_before(r.end) && r.start.is_before(edit.end)
+}
+
+/// Answers a request, if the session is in a state for it.
+priv fn Server.respond(mut s: Server, method: str, params: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Rejected } {
+    if method == "initialize" && s.is_initialized { fail rejected(INVALID_REQUEST, "server is already initialized") }
+    if method == "initialize" { return s.initialize(params)? }
+    if !s.is_initialized { fail rejected(NOT_INITIALIZED, "server is not initialized") }
+    if s.is_shut_down { fail rejected(INVALID_REQUEST, "server is shut down") }
+    if method == "shutdown" {
+        s.is_shut_down = true
+        return std.json.Value.Null
+    }
+    if method == "workspace/textDocumentContent" { return s.proto_text(params)? }
+    s.answer(method, params)?
+}
+
+priv fn failure(move id: std.json.Value, e: Rejected) -> std.json.Value {
+    cells.lsp.object([
+        ("jsonrpc", cells.lsp.text("2.0")), ("id", id)
+        ("error", cells.lsp.object([("code", std.json.Value.from_i64(e.code)), ("message", cells.lsp.text(e.message))]))
+    ])
+}
+
+/// Handles one message, and gives the response if it needs one.
+priv fn Server.receive(mut s: Server, message: std.json.Value) -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let params = cells.lsp.find(message, ["params"]) ?? cells.lsp.object([])
+    let id = cells.lsp.find(message, ["id"])
+    let method = ""
+    if cells.lsp.find(message, ["method"]) is .Some(v) { method = v.as_str() ?? "" }
+    if method.is_empty() {
+        // It is an answer to a request of the server, unless it is nothing.
+        if message.get_view("result").is_some() || message.get_view("error").is_some() { return .None }
+        return .Some(failure(id ?? std.json.Value.Null, rejected(INVALID_REQUEST, "JSON-RPC invalid request")))
+    }
+    let to = id ?? {
+        // One that does not fit the state of the session is dropped.
+        if s.is_initialized && !s.is_shut_down { s.handle(method, params) }
+        return .None
+    }
+    let result = s.respond(method, params) catch { Rejected { code, message } => return .Some(failure(to, Rejected { code, message })) }
+    .Some(cells.lsp.object([("jsonrpc", cells.lsp.text("2.0")), ("id", to), ("result", result)]))
+}
+
+/// The number of bytes in a message by its header, if that is valid.
+priv fn content_length(header: str) -> Option<u64> {
+    let out: Option<u64> = .None
+    for line in header.split("\n") {
+        if line.trim().is_empty() { continue }
+        let colon = line.find(":") ?? return .None
+        if line[0..colon].lower() != "content-length" { continue }
+        out = .Some(std.text.parse_u64(line[colon + 1..line.len()].trim()) catch { _ => return .None })
+    }
+    if out is .Some(n) && n > 0 && n <= 1 << 30 { out } else { .None }
+}
+
+/// Finds the end of a header: a line with nothing on it.
+priv fn header_end(bytes: [u8]) -> Option<u64> {
+    for i in 0..bytes.len() {
+        if bytes[i] != '\n' { continue }
+        if i + 1 < bytes.len() && bytes[i + 1] == '\n' { return .Some(i + 2) }
+        if i + 2 < bytes.len() && bytes[i + 1] == '\r' && bytes[i + 2] == '\n' { return .Some(i + 3) }
+    }
+    .None
+}
+
+/// Reads the next message from stdin, or nothing if there is none or it cannot
+/// be told where one ends.
+priv fn read_message(mut buffer: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } {
+    let wanted: Option<(u64, u64)> = .None
+    loop {
+        if wanted.is_none() && header_end(buffer.view_of()) is .Some(start) {
+            let n = content_length(std.text.from_utf8_lossy(buffer.view_range(0, start)))?
+            wanted = .Some((start, start + n))
+        }
+        if wanted is .Some((start, end)) && buffer.len() >= end {
+            let body = std.text.from_utf8_lossy(buffer.view_range(start, end))
+            buffer.consume(end)
+            return .Some(body)
+        }
+        let n = std.sys.Stdio.read_in(mut buffer) catch { _ => 0 }
+        if n == 0 { return .None }
+    }
+}
+
+/// Serves one client over stdin and stdout, and gives the exit code. The
+/// messages are handled in order, one at a time.
+pub fn serve(o: cells.Options) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { cells.Unusable } {
+    let s = Server { given: o.clone(), options: cells.Options {}, parser: cel.syntax.Parser.new(), catalog: cells.Catalog.new() }
+    s.configure(o.clone())?
+    let buffer = std.bytes.Bytes.new()
+    while read_message(mut buffer) is .Some(body) {
+        let message = std.json.Value.parse(body) catch {
+            _ => {
+                send(failure(std.json.Value.Null, rejected(PARSE_ERROR, "JSON-RPC parse error")))
+                continue
+            }
+        }
+        if message.is_array() && message.len() > 0 {
+            let out: Vec<std.json.Value> = []
+            for i in 0..message.len() {
+                if message.at_view(i) is .Some(one) && s.receive(one) is .Some(response) { out.push(response) }
+            }
+            if !out.is_empty() { send(cells.lsp.list(out)) }
+            continue
+        }
+        if message.get_view("method") is .Some(m) && m.as_str() == .Some("exit") { return if s.is_shut_down { 0 } else { 1 } }
+        if s.receive(message) is .Some(response) { send(response) }
+    }
+    0
+}

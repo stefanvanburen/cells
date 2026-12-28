@@ -1,0 +1,214 @@
+# How documents are formatted. What is formatted stays as it is.
+file /w/all_comment_positions.cel "// leading\n1+2 // inline\n// trailing\n"
+$ format /w/all_comment_positions.cel
+  // leading
+  1 + 2 // inline
+  // trailing
+file /w/already_formatted.cel "1 + 2\n"
+$ format /w/already_formatted.cel
+  1 + 2
+file /w/arithmetic_long.cel "request.order.base_price * request.order.quantity + request.order.shipping_cost + request.order.regional_tax_rate * request.order.base_price > limit\n"
+$ format /w/arithmetic_long.cel
+  request.order.base_price * request.order.quantity +
+    request.order.shipping_cost +
+    request.order.regional_tax_rate * request.order.base_price > limit
+file /w/blank_lines.cel "// Header.\n\na &&\n\n// Section two.\nb &&\nc\n"
+$ format /w/blank_lines.cel
+  // Header.
+  
+  a &&
+  
+  // Section two.
+  b &&
+  c
+file /w/call_chain_long.cel "request.items.filter(item, item.price > 0 && item.in_stock).map(item, item.sku_identifier).exists(sku, sku.startsWith(\"A-\"))\n"
+$ format /w/call_chain_long.cel
+  request.items
+    .filter(item, item.price > 0 && item.in_stock)
+    .map(item, item.sku_identifier)
+    .exists(sku, sku.startsWith("A-"))
+file /w/call_chain_short.cel "xs.filter(x, x > 0).map(x, x * 2)\n"
+$ format /w/call_chain_short.cel
+  xs.filter(x, x > 0).map(x, x * 2)
+file /w/call_comments.cel "f( // opening\n  x, // the x\n  // about y\n  y\n)\n"
+$ format /w/call_comments.cel
+  f( // opening
+    x, // the x
+    // about y
+    y
+  )
+file /w/comment_before_operand.cel "a &&\n  // why b\n  b && c\n"
+$ format /w/comment_before_operand.cel
+  a &&
+  // why b
+  b &&
+  c
+file /w/double_slash_comment.cel "1+2 // first // second\n"
+$ format /w/double_slash_comment.cel
+  1 + 2 // first // second
+file /w/interleaved_comment.cel "1 +\n2 +\n// interleaved comment\n3\n"
+$ format /w/interleaved_comment.cel
+  1 +
+    2 +
+    // interleaved comment
+    3
+file /w/kept_breaks.cel "[\n  1, 2] == f(a,\n  b)\n"
+$ format /w/kept_breaks.cel
+  [
+    1,
+    2,
+  ] ==
+    f(
+      a,
+      b
+    )
+file /w/leading_comment.cel "// Check if all items are positive\n[1,2,3].all(x,  x > 0)\n"
+$ format /w/leading_comment.cel
+  // Check if all items are positive
+  [1, 2, 3].all(x, x > 0)
+file /w/leading_comment_chain.cel "// c\nx == \"admin\" ||\ny\n"
+$ format /w/leading_comment_chain.cel
+  // c
+  x == "admin" ||
+  y
+file /w/list_comments.cel "[\n  1, // one\n  2 // two\n]\n"
+$ format /w/list_comments.cel
+  [
+    1, // one
+    2, // two
+  ]
+file /w/literals_kept.cel "'a' + r'\\d' + 0x1F + 1e3 + (x) + -1 + - y + !z + b'\\x00'\n"
+$ format /w/literals_kept.cel
+  'a' + r'\d' + 0x1F + 1e3 + (x) + -1 + -y + !z + b'\x00'
+file /w/long_call.cel "math.greatest(request.limits.cpu_millicores_requested, request.limits.memory_bytes_requested, request.limits.gpu_count) > 0\n"
+$ format /w/long_call.cel
+  math.greatest(
+    request.limits.cpu_millicores_requested,
+    request.limits.memory_bytes_requested,
+    request.limits.gpu_count
+  ) > 0
+file /w/long_chain.cel "request.auth.claims.role == \"admin\" || request.auth.claims.groups.exists(g, g.startsWith(\"eng-\") && g.size() < 64) || request.path.startsWith(\"/public/\") && request.method in [\"GET\", \"HEAD\", \"OPTIONS\"]\n"
+$ format /w/long_chain.cel
+  request.auth.claims.role == "admin" ||
+  request.auth.claims.groups.exists(g, g.startsWith("eng-") && g.size() < 64) ||
+  request.path.startsWith("/public/") && request.method in ["GET", "HEAD", "OPTIONS"]
+file /w/macro_all.cel "[1,2,3].all(x,  x > 0)\n"
+$ format /w/macro_all.cel
+  [1, 2, 3].all(x, x > 0)
+file /w/macro_exists.cel "[1,2,3].exists(x,  x==2)\n"
+$ format /w/macro_exists.cel
+  [1, 2, 3].exists(x, x == 2)
+file /w/macro_exists_one.cel "[1,2,3].exists_one(x,  x==2)\n"
+$ format /w/macro_exists_one.cel
+  [1, 2, 3].exists_one(x, x == 2)
+file /w/macro_filter.cel "[1,2,3].filter(x,  x > 1)\n"
+$ format /w/macro_filter.cel
+  [1, 2, 3].filter(x, x > 1)
+file /w/macro_has.cel "has( msg.field )\n"
+$ format /w/macro_has.cel
+  has(msg.field)
+file /w/macro_long_body.cel "request.items.all(item, item.price > 0 && item.quantity > 0 && item.sku.matches(\"^[A-Z]{3}-[0-9]{4}$\") && item.name != \"\")\n"
+$ format /w/macro_long_body.cel
+  request.items.all(item,
+    item.price > 0 && item.quantity > 0 && item.sku.matches("^[A-Z]{3}-[0-9]{4}$") && item.name != ""
+  )
+file /w/macro_map.cel "[1,2,3].map(x,  x * 2)\n"
+$ format /w/macro_map.cel
+  [1, 2, 3].map(x, x * 2)
+file /w/macro_with_comments.cel "// Leading comment\n[1,2,3].map(x, x*2).filter(x, x>2) // inline comment\n// Trailing comment\n"
+$ format /w/macro_with_comments.cel
+  // Leading comment
+  [1, 2, 3].map(x, x * 2).filter(x, x > 2) // inline comment
+  // Trailing comment
+file /w/map_long.cel "{\"name\": request.user.display_name, \"email\": request.user.primary_email_address, \"id\": request.user.id}\n"
+$ format /w/map_long.cel
+  {
+    "name": request.user.display_name,
+    "email": request.user.primary_email_address,
+    "id": request.user.id,
+  }
+file /w/message_long.cel "google.protobuf.Duration{seconds: request.timeout_seconds_requested_by_the_client, nanos: request.timeout_nanos}.seconds > 0\n"
+$ format /w/message_long.cel
+  google.protobuf.Duration{
+    seconds: request.timeout_seconds_requested_by_the_client,
+    nanos: request.timeout_nanos,
+  }.seconds > 0
+file /w/mid_comment.cel "1 +\n// middle comment\n2\n"
+$ format /w/mid_comment.cel
+  1 +
+    // middle comment
+    2
+file /w/mixed_logical.cel "request.auth.claims.role == \"admin\" || request.auth.claims.groups.exists(g, g.startsWith(\"eng-\")) && request.auth.claims.verified_email_address_present == true\n"
+$ format /w/mixed_logical.cel
+  request.auth.claims.role == "admin" ||
+  request.auth.claims.groups.exists(g, g.startsWith("eng-")) &&
+    request.auth.claims.verified_email_address_present == true
+file /w/multi_leading_comments.cel "// First comment\n// Second comment\n1+2\n"
+$ format /w/multi_leading_comments.cel
+  // First comment
+  // Second comment
+  1 + 2
+file /w/multiline_expr.cel "1 +\n2\n"
+$ format /w/multiline_expr.cel
+  1 +
+    2
+file /w/multiline_inline_comments.cel "1+2 // inline\n3+4 // another\n"
+$ format /w/multiline_inline_comments.cel
+! /w/multiline_inline_comments.cel:2:1: error: Syntax error: mismatched input '3' expecting <EOF>
+? 1
+file /w/negative_operand.cel "0\n  % (- 1)\n"
+$ format /w/negative_operand.cel
+  0 %
+    (-1)
+file /w/non_ascii.cel "'é'  ==  x"
+$ format /w/non_ascii.cel
+  'é' == x
+\
+file /w/operator_first.cel "allow\n  && deny == false\n"
+$ format /w/operator_first.cel
+  allow &&
+  deny == false
+file /w/parentheses.cel "(\n  a\n  && b) || ((c))\n"
+$ format /w/parentheses.cel
+  (
+    a &&
+    b
+  ) || ((c))
+file /w/slashes_in_string.cel "\"a // b\"+\"c\"\n"
+$ format /w/slashes_in_string.cel
+  "a // b" + "c"
+file /w/spacing.cel "1+2\n"
+$ format /w/spacing.cel
+  1 + 2
+file /w/ternary.cel "x > 0 ? \"positive\":\"negative\"\n"
+$ format /w/ternary.cel
+  x > 0 ? "positive" : "negative"
+file /w/ternary_long.cel "x > 100 ? \"large value that is long enough to need wrapping\" : x > 10 ? \"medium value, also long\" : \"small\"\n"
+$ format /w/ternary_long.cel
+  x > 100
+    ? "large value that is long enough to need wrapping"
+    : x > 10
+    ? "medium value, also long"
+    : "small"
+file /w/trailing_comma_flat.cel "[1, 2,] == x && {\"a\": 1,} == y\n"
+$ format /w/trailing_comma_flat.cel
+  [1, 2] == x && {"a": 1} == y
+file /w/trailing_comment.cel "1+2 // add numbers\n"
+$ format /w/trailing_comment.cel
+  1 + 2 // add numbers
+file /w/trailing_comment_line.cel "1+2\n// trailing comment line\n"
+$ format /w/trailing_comment_line.cel
+  1 + 2
+  // trailing comment line
+file /w/triple_quote_embedded.cel "\"\"\"hello \"world\" there\"\"\"+  \"x\" // real comment\n"
+$ format /w/triple_quote_embedded.cel
+  """hello "world" there""" + "x" // real comment
+file /w/triple_quote_string.cel "\"\"\"hello // world\"\"\"+  \"x\"\n"
+$ format /w/triple_quote_string.cel
+  """hello // world""" + "x"
+file /w/triple_quote_with_comment.cel "\"\"\"hello // world\"\"\"+  \"x\" // real comment\n"
+$ format /w/triple_quote_with_comment.cel
+  """hello // world""" + "x" // real comment
+file /w/url_in_string.cel "\"http://example.com\".contains( \"http\") // check URL\n"
+$ format /w/url_in_string.cel
+  "http://example.com".contains("http") // check URL

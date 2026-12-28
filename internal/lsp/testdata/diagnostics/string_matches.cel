@@ -1,1 +1,0 @@
-"hello".matches("h.*o")

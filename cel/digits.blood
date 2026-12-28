@@ -1,0 +1,132 @@
+namespace cel.digits
+
+/// A number written out in full: `0.` followed by `digits`, times 10 to the
+/// power of `point`.
+priv struct Digits {
+    digits: Vec<u8>
+    point: i64
+}
+
+/// Multiplies a number, kept as digits from the last one on, by a small factor.
+priv fn multiply(mut n: Vec<u8>, by: u32) {
+    let carry: u32 = 0
+    for i in 0..n.len() {
+        carry += n[i].to_u32() * by
+        n[i] = (carry % 10).to_u8()
+        carry = carry / 10
+    }
+    while carry > 0 {
+        n.push((carry % 10).to_u8())
+        carry = carry / 10
+    }
+}
+
+/// Every digit of a finite number that is not negative.
+priv fn expand(x: f64) -> Digits {
+    let bits = x.to_bits()
+    let exponent = (bits >> 52 & 2047).to_i64()
+    let mantissa = bits & 4503599627370495
+    if exponent > 0 { mantissa = mantissa | 4503599627370496 } else { exponent = 1 }
+    exponent -= 1075
+    while mantissa != 0 && mantissa % 2 == 0 && exponent < 0 {
+        mantissa = mantissa / 2
+        exponent += 1
+    }
+    let reversed: Vec<u8> = []
+    while mantissa > 0 {
+        reversed.push((mantissa % 10).to_u8())
+        mantissa = mantissa / 10
+    }
+    // Halving is multiplying by 5 and moving the point.
+    let by: u32 = if exponent < 0 { 5 } else { 2 }
+    for _ in 0..exponent.abs() { multiply(mut reversed, by) }
+    let point = reversed.len().to_i64() + (if exponent < 0 { exponent } else { 0 })
+    reversed.reverse()
+    Digits { digits: reversed, point }
+}
+
+/// Keeps the first `count` digits, rounding halves to even.
+priv fn Digits.round(mut d: Digits, count: i64) {
+    if count < 0 {
+        d.digits = []
+        return
+    }
+    let n = count.to_u64()
+    if n >= d.digits.len() { return }
+    let up = d.digits[n] > 5
+    if d.digits[n] == 5 {
+        up = n > 0 && d.digits[n - 1] % 2 == 1
+        for i in n + 1..d.digits.len() {
+            if d.digits[i] != 0 { up = true }
+        }
+    }
+    d.digits.truncate(n)
+    if !up { return }
+    let i = n
+    while i > 0 {
+        i -= 1
+        if d.digits[i] < 9 {
+            d.digits[i] += 1
+            return
+        }
+        d.digits[i] = 0
+    }
+    let first: Vec<u8> = [1]
+    first.append_copy(d.digits)
+    d.digits = first
+    d.point += 1
+}
+
+priv fn Digits.at(d: Digits, i: i64) -> u8 {
+    if i < 0 || i.to_u64() >= d.digits.len() { '0' } else { '0' + d.digits[i.to_u64()] }
+}
+
+priv fn is_negative(x: f64) -> bool { x.to_bits() >> 63 == 1 }
+
+/// Writes a finite number with `precision` digits after the point, as Go's `%f`
+/// does.
+pub fn fixed(x: f64, precision: u64) -> str {
+    let d = expand(x.abs())
+    d.round(d.point + precision.to_i64())
+    let out = std.bytes.Bytes.new()
+    if is_negative(x) { out.push_str("-") }
+    if d.point <= 0 { out.push_str("0") }
+    for i in 0..std.num.max(d.point, 0) { out.push_byte(d.at(i)) }
+    if precision > 0 { out.push_str(".") }
+    for i in 0..precision.to_i64() { out.push_byte(d.at(d.point + i)) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Writes a finite number with `precision` digits after the point and an
+/// exponent, as Go's `%e` does.
+pub fn scientific(x: f64, precision: u64) -> str {
+    let d = expand(x.abs())
+    d.round(precision.to_i64() + 1)
+    let out = std.bytes.Bytes.new()
+    if is_negative(x) { out.push_str("-") }
+    out.push_byte(d.at(0))
+    if precision > 0 { out.push_str(".") }
+    for i in 0..precision.to_i64() { out.push_byte(d.at(i + 1)) }
+    let exponent = if x == 0.0 { 0 } else { d.point - 1 }
+    out.push_str(if exponent < 0 { "e-" } else { "e+" })
+    if exponent.abs() < 10 { out.push_str("0") }
+    out.push_str("${exponent.abs()}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "writing numbers to a precision" {
+    assert fixed(0.5, 0) == "0"
+    assert fixed(2.5, 0) == "2"
+    assert fixed(1.5, 0) == "2"
+    assert fixed(-1234567.891, 2) == "-1234567.89"
+    assert fixed(999999.9999999, 6) == "1000000.000000"
+    assert fixed(0.00000015, 6) == "0.000000"
+    assert fixed(1e21, 1) == "1000000000000000000000.0"
+    assert fixed(0.1, 20) == "0.10000000000000000555"
+    assert fixed(0.0, 2) == "0.00"
+    assert scientific(0.0, 2) == "0.00e+00"
+    assert scientific(1234.5, 6) == "1.234500e+03"
+    assert scientific(9.99, 1) == "1.0e+01"
+    assert scientific(1.5e-7, 0) == "1e-07"
+    assert scientific(1e100, 3) == "1.000e+100"
+}

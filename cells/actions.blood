@@ -1,0 +1,62 @@
+namespace cells
+
+/// A way to fix a diagnostic.
+pub struct Fix {
+    pub title: str
+    pub diagnostic: Diagnostic
+    pub is_preferred: bool
+    /// What to write in place of what the diagnostic is on, if anything.
+    pub name: Option<str> = .None
+    /// What to insert into the configuration, if anything, and where.
+    pub config: Option<(Position, str)> = .None
+}
+
+/// Finds what to insert into a configuration to enable an extension. There is
+/// nothing if it already has it, or lists its extensions in another form than
+/// that of an entry to a line.
+priv fn enable_edit(text: str, extension: str) -> Option<(Position, str)> {
+    let y = cel.yaml.parse(std.bytes.of_str(text)) catch { _ => return .None }
+    if y.content() is .Some(root) && y.nodes[root].kind != .Mapping { return .None }
+    if yaml_value(y, y.content(), "extensions") is .Some(entries) {
+        let n = y.nodes[entries]
+        if n.kind != .Sequence || n.flow || n.children.is_empty() { return .None }
+        for entry in n.children {
+            if yaml_value(y, .Some(entry), "name") is .Some(name) && y.nodes[name].value == extension { return .None }
+        }
+        // The first entry has the indentation and the dash that others need.
+        let first = y.nodes[n.children[0]]
+        let start = offset_of_char(text, first.line - 1, 0)?
+        let key = offset_of_char(text, first.line - 1, first.column - 1)?
+        if key < start || text[start..key].trim() != "-" { return .None }
+        return .Some((position_at(text, start), "${text[start..key]}name: $extension\n"))
+    }
+    let gap = if text.is_empty() || text.ends_with("\n") { "" } else { "\n" }
+    .Some((position_at(text, text.len()), "${gap}extensions:\n  - name: $extension\n"))
+}
+
+/// The ways to fix those diagnostics that a range touches: to write a name that
+/// may have been meant, or to enable an extension in the configuration.
+pub fn fixes(list: Vec<Diagnostic>, config_path: str, at: Range) -> Vec<Fix> needs { std.sys.Fs } {
+    let out: Vec<Fix> = []
+    for d in list {
+        if d.range.end.is_before(at.start) || at.end.is_before(d.range.start) { continue }
+        if d.extensions.is_empty() {
+            for name in d.suggestions {
+                out.push(Fix { title: "Change to '$name'", diagnostic: d.clone(), is_preferred: d.suggestions.len() == 1, name: .Some(name.clone()) })
+            }
+            continue
+        }
+        if config_path.is_empty() { continue }
+        let text = Content.read(std.sys.Fs.read(config_path) catch { _ => continue }).text
+        for x in d.extensions {
+            let edit = enable_edit(text, x) ?? continue
+            let fix = Fix { title: "Enable the `$x` extension", diagnostic: d.clone(), is_preferred: d.extensions.len() == 1, config: .Some(edit) }
+            if !d.suggestions.is_empty() {
+                fix.name = .Some(d.suggestions[0].clone())
+                fix.title = "Change to '${d.suggestions[0]}' and enable the `$x` extension"
+            }
+            out.push(fix)
+        }
+    }
+    out
+}
