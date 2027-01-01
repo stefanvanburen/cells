@@ -19,7 +19,7 @@ jobs:
     - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: 'go.mod'
-    - uses: tombi-toml/setup-tombi@7417bd6e820cf0d4f89d77b48d13ba5d060435bf # v1.11.3
+    - uses: tombi-toml/setup-tombi@7354b83f5c3d7844eec6f38bfa48100a554fec52 # v1.12.6
     # Lint and tests run as prek hooks (see prek.toml), so each has one
     # definition shared with the commit hook and `just check`.
     - uses: j178/prek-action@a823005f58e444f53aa44082571ac2cc45c38a87 # v3.1.3
