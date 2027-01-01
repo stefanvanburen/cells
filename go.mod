@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	cel.dev/cel-go v0.33.5
-	cel.dev/cel-go/ext/security v0.33.3
+	cel.dev/cel-go/ext/security v0.33.5
 	github.com/antlr4-go/antlr/v4 v4.13.1
 	github.com/bufbuild/protocompile v0.14.2-0.20261210224250-98de084f00f5
 	github.com/pressly/cli v0.8.0
